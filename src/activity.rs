@@ -336,7 +336,11 @@ pub fn tracked(cli: &Cli, f: impl FnOnce() -> Result<()>) -> Result<()> {
             }
         }
         journal.begin(
-            "cli",
+            if crate::vscode::client() {
+                "vscode"
+            } else {
+                "cli"
+            },
             &env::var("USER").unwrap_or_else(|_| unsafe { libc::getuid() }.to_string()),
             cmd,
         )

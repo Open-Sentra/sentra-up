@@ -57,6 +57,31 @@ pub fn source_dir(cli: &Cli) -> Result<PathBuf> {
     }
     crate::workspace(cli)
 }
+pub fn prepare(cli: &Cli, engine: &Engine, from: Source, version: Option<&str>) -> Result<PathBuf> {
+    let root = source_dir(cli)?;
+    let out = std::path::absolute(
+        cli.output_root
+            .clone()
+            .unwrap_or_else(|| root.join("sentra-up-output")),
+    )?;
+    let gh = Github::connect(true);
+    match from {
+        Source::Release => {
+            ensure!(version.is_none(), "A release supplies its own version.");
+            crate::activity::step("Downloading and verifying the release package.");
+            gh.download(engine, &package::output_directory(&root, &out)?)
+        }
+        Source::Source => {
+            let version = version.context("A source build requires --version.")?;
+            catalog::valid_version(version)?;
+            fs::create_dir_all(&root)?;
+            let root = root.canonicalize()?;
+            gh.clone_missing(&root, engine)?;
+            package::build(&root, &out, engine, version, true)
+        }
+    }
+}
+
 fn sources(cli: &Cli, engines: &[&Engine], gh: &Github, out: &Path) -> Result<Vec<PathBuf>> {
     let root = source_dir(cli)?;
     fs::create_dir_all(&root)?;
@@ -187,7 +212,7 @@ pub fn get(cli: &Cli, component: &str, from: Option<Source>, root: &Path) -> Res
             .clone()
             .unwrap_or_else(|| dir.join("sentra-up-output")),
     )?;
-    let gh = Github::connect();
+    let gh = Github::connect(false);
     let packages = match mode {
         Source::Source => sources(cli, &engines, &gh, &out)?,
         Source::Release => {

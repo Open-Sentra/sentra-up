@@ -1,4 +1,4 @@
-use std::{env, path::Path, process::Command};
+use std::{env, fs, io::Write, path::Path, process::Command};
 
 fn git(args: &[&str]) -> Option<String> {
     let result = Command::new("git").args(args).output().ok()?;
@@ -49,6 +49,52 @@ fn commits_on_line() -> Option<u64> {
     .ok()
 }
 
+// Fixed order, permissions and timestamp make the embedded VSIX architecture independent.
+fn package_extension(version: &str) {
+    let out = Path::new(&env::var_os("OUT_DIR").unwrap()).join("sentra-up.vsix");
+    let mut archive = zip::ZipWriter::new(fs::File::create(out).unwrap());
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Stored)
+        .last_modified_time(zip::DateTime::default())
+        .unix_permissions(0o644);
+    for name in [
+        "[Content_Types].xml",
+        "extension.vsixmanifest",
+        "package.json",
+        "activity.svg",
+        "extension.js",
+        "workspace.js",
+        "README.md",
+        "LICENSE",
+    ] {
+        let path = if name == "LICENSE" {
+            name.to_owned()
+        } else {
+            format!("vscode/{name}")
+        };
+        println!("cargo:rerun-if-changed={path}");
+        let mut body = fs::read_to_string(path).unwrap();
+        let dest = match name {
+            "extension.vsixmanifest" => {
+                body = body.replace("@VERSION@", version);
+                name.to_owned()
+            }
+            "[Content_Types].xml" => name.to_owned(),
+            _ => {
+                if name == "package.json" {
+                    let mut manifest: serde_json::Value = serde_json::from_str(&body).unwrap();
+                    manifest["version"] = version.into();
+                    body = serde_json::to_string(&manifest).unwrap();
+                }
+                format!("extension/{name}")
+            }
+        };
+        archive.start_file(dest, options).unwrap();
+        archive.write_all(body.as_bytes()).unwrap();
+    }
+    archive.finish().unwrap();
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rerun-if-changed=release-ref");
@@ -73,5 +119,6 @@ fn main() {
             .unwrap_or(base)
             .to_owned()
     };
+    package_extension(&version);
     println!("cargo:rustc-env=SENTRAUP_VERSION={version}");
 }

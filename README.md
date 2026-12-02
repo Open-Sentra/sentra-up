@@ -8,7 +8,7 @@
 
 Sentra Up installs and operates Sentra engines on Linux. Download a prebuilt engine from GitHub Releases or build one from source. The command line, interactive console and local web panel all support the same installation workflow.
 
-[Installation](#install-sentra-up) · [Console](#interactive-console) · [Choosing a package](#choose-an-engine-package) · [Web panel](#web-panel) · [Manager walkthrough](#install-manager) · [Engine management](#manage-all-four-engines) · [Troubleshooting](#troubleshooting)
+[Installation](#install-sentra-up) · [Console](#interactive-console) · [Choosing a package](#choose-an-engine-package) · [VS Code](#vs-code) · [Web panel](#web-panel) · [Manager walkthrough](#install-manager) · [Engine management](#manage-all-four-engines) · [Troubleshooting](#troubleshooting)
 
 ## Install Sentra Up
 
@@ -40,7 +40,7 @@ The first command should print `active`. The second lists Manager’s file paths
 
 ## Controller releases and updates
 
-Each successful build of the official `main` branch publishes a GitHub Release with release notes, the tested Linux x86-64 and ARM64 executables, and `SHA256SUMS`. Choose the binary matching `uname -m`. Local Cargo builds and pull requests do not publish releases. [Sentra Up releases](https://github.com/Open-Sentra/sentra-up/releases)
+Each successful build of the official `main` branch publishes a GitHub Release with release notes, the tested Linux x86-64 and ARM64 executables, the matching VSIX, and `SHA256SUMS`. Choose the binary matching `uname -m`. Local Cargo builds and pull requests do not publish releases. [Sentra Up releases](https://github.com/Open-Sentra/sentra-up/releases)
 
 To install a published build without compiling it, run these commands in a new directory on a compatible Linux host. The binaries are built on Ubuntu 24.04.
 
@@ -60,6 +60,23 @@ On opening an interactive console, Sentra Up checks for a newer stable release. 
 | Install the newer stable controller | `sentra-up update apply` | `update apply` |
 
 Updates require `curl`. Before replacing an executable, Sentra Up checks the download size, GitHub's SHA-256 digest, ELF architecture and embedded version. A system installation requests administrator authorization and uses the controller’s existing upgrade procedure. A standalone executable owned by the caller is replaced in place. An already open web panel continues running its current version until you close and reopen it. For installations predating the updater, download the new release, verify it as above, and run `sudo "./$asset" setup --upgrade`.
+
+## VS Code
+
+Install Sentra Up on the Linux machine that holds your repositories. In a local VS Code window, run the following command **as your normal user**. With Remote SSH, connect to the Linux host first and run the command in that window’s integrated terminal.
+
+```bash
+sentra-up vscode install
+```
+
+The controller stages its matching VSIX under `/usr/local/share/sentra-up/vscode/`. Run the same command after a controller upgrade to update your profile. To install it separately, download `sentra-up-vscode-<version>.vsix` and `SHA256SUMS` from the same GitHub Release, verify the download with `sha256sum --ignore-missing --check SHA256SUMS`, then select **Extensions: Install from VSIX** in your target window. Reload the window if prompted. [Download Sentra Up](https://github.com/Open-Sentra/sentra-up/releases)
+
+1. Open a trusted engine checkout, the controller checkout, their parent directory or a multi-root workspace. Open **Sentra Up** in the Activity Bar. A single engine checkout selects that engine. The header identifies the host. If the controller is unavailable, select **Installation Guide** and then **Retry**. The default executable is `/usr/local/bin/sentra-up`. For a standalone development build set **Sentra Up: Controller Path** in user or remote user settings.
+2. Select an engine and **Show Installation Plan** to inspect its requirements. **Prepare Engine** offers a release download or source build. Enter a package version for source builds. Review the verified package before choosing whether to install it. Build output appears under **Output → Sentra Up**.
+3. Select a package to verify or install it later. The installation wizard shows the workspace host, engine and package path and offers a configuration file picker. Administrator authorization uses the integrated task terminal. Select an engine to start or stop its service once configured.
+4. Open **Recent Operations** for the result and details. IDE operations carry the `vscode` channel in the shared journal. Use **Refresh** after changes made outside the IDE. The terminal button opens the interactive console on the same workspace host.
+
+For automation, `sentra-up prepare tap --from release` and `sentra-up prepare tap --from source --version 1.2.0` verify one package and write its path and release ID to JSON on stdout. Progress goes to stderr. Exit status 3 reports an inaccessible release or missing architecture asset. Installation is a separate action.
 
 ## Choose an engine package
 

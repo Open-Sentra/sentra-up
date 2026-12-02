@@ -1,0 +1,99 @@
+{
+  "name": "sentra-up",
+  "publisher": "Open-Sentra",
+  "displayName": "Sentra Up",
+  "description": "Prepare, verify and operate Sentra engines on your Linux workspace host.",
+  "version": "0.0.0",
+  "engines": { "vscode": "^1.90.0" },
+  "extensionKind": ["workspace"],
+  "categories": ["Other"],
+  "license": "GPL-3.0-only",
+  "repository": { "type": "git", "url": "https://github.com/Open-Sentra/sentra-up.git" },
+  "capabilities": { "untrustedWorkspaces": { "supported": false }, "virtualWorkspaces": false },
+  "main": "./extension.js",
+  "activationEvents": ["onStartupFinished"],
+  "contributes": {
+    "configuration": { "title": "Sentra Up", "properties": {
+      "sentraUp.controllerPath": { "type": "string", "scope": "machine", "default": "/usr/local/bin/sentra-up", "description": "Absolute path to the Sentra Up executable on this workspace host." }
+    } },
+    "viewsContainers": { "activitybar": [{ "id": "sentraUp", "title": "Sentra Up", "icon": "activity.svg" }] },
+    "views": { "sentraUp": [
+      { "id": "sentraUp.engines", "name": "Engines", "when": "sentraUp.workspace" },
+      { "id": "sentraUp.packages", "name": "Packages", "when": "sentraUp.workspace" },
+      { "id": "sentraUp.operations", "name": "Recent Operations", "when": "sentraUp.workspace" }
+    ] },
+    "commands": [
+      { "command": "sentraUp.refresh", "title": "Refresh", "category": "Sentra Up", "icon": "$(refresh)" },
+      { "command": "sentraUp.console", "title": "Open Sentra Up Console", "category": "Sentra Up", "icon": "$(terminal)" },
+      { "command": "sentraUp.prepare", "title": "Prepare Engine", "category": "Sentra Up" },
+      { "command": "sentraUp.plan", "title": "Show Installation Plan", "category": "Sentra Up" },
+      { "command": "sentraUp.start", "title": "Start Engine", "category": "Sentra Up" },
+      { "command": "sentraUp.stop", "title": "Stop Engine", "category": "Sentra Up" },
+      { "command": "sentraUp.verify", "title": "Verify Package", "category": "Sentra Up" },
+      { "command": "sentraUp.install", "title": "Install Package", "category": "Sentra Up" },
+      { "command": "sentraUp.operation", "title": "Show Operation Details", "category": "Sentra Up" },
+      { "command": "sentraUp.guide", "title": "Installation Guide", "category": "Sentra Up" }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "sentraUp.refresh",
+          "when": "sentraUp.workspace"
+        },
+        {
+          "command": "sentraUp.console",
+          "when": "sentraUp.workspace && sentraUp.ready"
+        },
+        {
+          "command": "sentraUp.prepare",
+          "when": "sentraUp.workspace && sentraUp.ready"
+        },
+        {
+          "command": "sentraUp.plan",
+          "when": "sentraUp.workspace && sentraUp.ready"
+        },
+        {
+          "command": "sentraUp.start",
+          "when": "sentraUp.workspace && sentraUp.ready"
+        },
+        {
+          "command": "sentraUp.stop",
+          "when": "sentraUp.workspace && sentraUp.ready"
+        },
+        {
+          "command": "sentraUp.verify",
+          "when": "sentraUp.workspace && sentraUp.ready"
+        },
+        {
+          "command": "sentraUp.install",
+          "when": "sentraUp.workspace && sentraUp.ready"
+        },
+        {
+          "command": "sentraUp.operation",
+          "when": "sentraUp.workspace && sentraUp.ready"
+        },
+        {
+          "command": "sentraUp.guide",
+          "when": "sentraUp.workspace"
+        }
+      ],
+      "view/title": [
+        { "command": "sentraUp.refresh", "when": "view == sentraUp.engines", "group": "navigation" },
+        { "command": "sentraUp.console", "when": "view == sentraUp.engines && sentraUp.ready", "group": "navigation" }
+      ],
+      "view/item/context": [
+        { "command": "sentraUp.prepare", "when": "viewItem == sentraUp.engine", "group": "1_engine" },
+        { "command": "sentraUp.plan", "when": "viewItem == sentraUp.engine", "group": "1_engine" },
+        { "command": "sentraUp.start", "when": "viewItem == sentraUp.engine", "group": "2_service" },
+        { "command": "sentraUp.stop", "when": "viewItem == sentraUp.engine", "group": "2_service" },
+        { "command": "sentraUp.verify", "when": "viewItem == sentraUp.package", "group": "1_package" },
+        { "command": "sentraUp.install", "when": "viewItem == sentraUp.package", "group": "1_package" }
+      ]
+    },
+    "viewsWelcome": [
+      { "view": "sentraUp.engines", "contents": "Install Sentra Up v0.6.1 or later on this Linux workspace host.\n[Installation Guide](command:sentraUp.guide)\n[Retry](command:sentraUp.refresh)", "when": "!sentraUp.ready" },
+      { "view": "sentraUp.packages", "contents": "Prepared packages will appear here.", "when": "sentraUp.ready" },
+      { "view": "sentraUp.operations", "contents": "Operations on this host will appear here.", "when": "sentraUp.ready" }
+    ]
+  }
+}

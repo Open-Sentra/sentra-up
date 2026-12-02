@@ -40,6 +40,12 @@ def publish():
         raise ValueError("expected a stable controller build")
     tag = "v" + match[1]
     files = [dist / f"sentra-up-linux-{a}" for a in arches]
+    embedded = [dist / f"extension-{a}.vsix" for a in arches]
+    if digest(embedded[0]) != digest(embedded[1]):
+        raise ValueError("controller bundles contain different extensions")
+    extension = dist / f"sentra-up-vscode-{match[1]}.vsix"
+    extension.write_bytes(embedded[0].read_bytes())
+    files.append(extension)
     sums = dist / "SHA256SUMS"
     sums.write_text("".join(f"{digest(f)}  {f.name}\n" for f in files))
     files.append(sums)
@@ -63,6 +69,8 @@ def publish():
     notes = dist / "notes.md"
     notes.write_text(f"""Sentra Up {tag} for Linux x86-64 and ARM64. Both native builds passed the CLI, web panel and systemd integration tests.
 
+The same VS Code extension is embedded in both controllers and available below as `{extension.name}`.
+
 ## Changes
 
 {changes}
@@ -80,6 +88,13 @@ sha256sum --ignore-missing --check SHA256SUMS &&
 ```
 
 For an existing installation, use `setup --upgrade`. Starting with v0.6.0, use `sentra-up update check` or `sentra-up update apply`. The interactive console also offers newer releases at startup.
+
+## VS Code
+
+Run `sentra-up vscode install` as your VS Code user to install the bundled extension offline.
+Alternatively download `{extension.name}`, check it against `SHA256SUMS` and select **Extensions: Install from VSIX**.
+For Remote SSH, open the SSH workspace and run the install command in its integrated terminal.
+[VS Code operator guide](https://github.com/{repo}/blob/{tag}/README.md#vs-code)
 
 [Source at this release](https://github.com/{repo}/tree/{commit}) · [Operator guide](https://github.com/{repo}/blob/{tag}/README.md)
 """)

@@ -191,6 +191,7 @@ pub fn setup(root: &Path, upgrade: bool) -> Result<()> {
             "/etc/systemd/system/sentra-up.service",
         ),
     ];
+    let extension = Entry::text(crate::vscode::VSIX, crate::vscode::PATH);
     if upgrade && dest.try_exists()? {
         let metadata = fs::symlink_metadata(&dest)?;
         ensure!(
@@ -207,6 +208,7 @@ pub fn setup(root: &Path, upgrade: bool) -> Result<()> {
                 &unit.digest()?,
             )?;
         }
+        publish(&root, &[extension])?;
         if hash(&exe)? != hash(&dest)? {
             let mut tmp = NamedTempFile::new_in(dir)?;
             io::copy(&mut File::open(exe)?, &mut tmp)?;
@@ -215,7 +217,7 @@ pub fn setup(root: &Path, upgrade: bool) -> Result<()> {
             tmp.persist(&dest)?;
         }
     } else {
-        let mut entries = vec![Entry::file(exe, CLI_PATH, 0o755)];
+        let mut entries = vec![Entry::file(exe, CLI_PATH, 0o755), extension];
         entries.extend(units);
         publish(&root, &entries)
             .context("controller setup (use setup --upgrade for a previous installation)")?;

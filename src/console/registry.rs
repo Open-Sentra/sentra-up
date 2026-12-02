@@ -55,7 +55,7 @@ impl Registry {
             let name = cmd.get_name();
             let group = match name {
                 "console" | "serve" | "help" => continue,
-                "get" | "build" | "plan" | "inspect" => GROUPS[0],
+                "get" | "prepare" | "build" | "plan" | "inspect" => GROUPS[0],
                 "install" | "install-policy" | "manager-config" | "pack" | "export-v2"
                 | "verify" => GROUPS[1],
                 "setup" | "start" | "stop" | "enable" | "disable" | "status" | "run" => GROUPS[2],

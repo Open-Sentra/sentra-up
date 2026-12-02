@@ -10,6 +10,7 @@ mod monitor;
 mod package;
 mod service;
 mod update;
+mod vscode;
 mod web;
 
 use anyhow::{ensure, Context, Result};
@@ -46,6 +47,19 @@ enum Cmd {
         action: update::Action,
         #[arg(long, hide = true)]
         expected_version: Option<String>,
+    },
+    /// Inspect or install the bundled VS Code extension
+    Vscode {
+        #[arg(value_enum, default_value = "info")]
+        action: vscode::Action,
+    },
+    /// Prepare and verify one engine package, printing its details as JSON
+    Prepare {
+        component: String,
+        #[arg(long, value_enum)]
+        from: acquire::Source,
+        #[arg(long)]
+        version: Option<String>,
     },
     /// Show host metrics, engine services and recent operations
     Overview,
@@ -213,6 +227,7 @@ impl Cmd {
                 | Self::WebWorker
                 | Self::Serve
                 | Self::Update { .. }
+                | Self::Vscode { .. }
                 | Self::Github { .. }
                 | Self::License { .. }
                 | Self::Overview
@@ -240,7 +255,11 @@ fn main() -> ExitCode {
                 "sentra-up: {}",
                 console::terminal::diagnostic(&format!("{e:#}"))
             );
-            ExitCode::FAILURE
+            if e.is::<github::ReleaseUnavailable>() {
+                ExitCode::from(3)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }
@@ -266,7 +285,14 @@ fn run() -> Result<()> {
     dispatch(&Cli::parse())
 }
 fn dispatch(cli: &Cli) -> Result<()> {
-    activity::tracked(cli, || execute(cli))
+    activity::tracked(cli, || {
+        if let Some(cmd @ (Cmd::Install { .. } | Cmd::Start { .. } | Cmd::Stop { .. })) = &cli.cmd {
+            if vscode::client() && unsafe { libc::geteuid() } != 0 && console::elevated(cmd) {
+                return console::native(&env::args_os().skip(1).collect::<Vec<_>>(), true);
+            }
+        }
+        execute(cli)
+    })
 }
 fn execute(cli: &Cli) -> Result<()> {
     let Some(cmd) = &cli.cmd else {
@@ -278,6 +304,19 @@ fn execute(cli: &Cli) -> Result<()> {
             expected_version,
         } => {
             update::run(*action, expected_version.as_deref())?;
+        }
+        Cmd::Vscode { action } => vscode::run(*action)?,
+        Cmd::Prepare {
+            component,
+            from,
+            version,
+        } => {
+            let path =
+                acquire::prepare(cli, catalog::engine(component)?, *from, version.as_deref())?;
+            let verified = package::verify(&path)?;
+            print_json(
+                &serde_json::json!({"path": path, "component": verified.engine.id, "release_id": verified.id, "artifact_verified": true}),
+            )?;
         }
         Cmd::Overview => print_json(&monitor::overview(&activity::Journal::open()?)?)?,
         Cmd::Services => print_json(&monitor::services())?,

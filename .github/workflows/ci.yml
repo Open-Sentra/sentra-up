@@ -20,6 +20,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - run: node --test tests/vscode/workspace.cjs
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
@@ -27,7 +28,7 @@ jobs:
       - run: python3 tests/update.py target/release/sentra-up
       - name: Prepare appliance binary directories on the disposable hosted runner
         run: |
-          for dir in /usr /usr/local /usr/local/bin /usr/share /usr/lib /usr/lib/sysusers.d /usr/lib/tmpfiles.d /var /var/lib /etc /etc/systemd /etc/systemd/system; do
+          for dir in /usr /usr/local /usr/local/bin /usr/local/share /usr/share /usr/lib /usr/lib/sysusers.d /usr/lib/tmpfiles.d /var /var/lib /etc /etc/systemd /etc/systemd/system; do
             if [[ -d "$dir" ]]; then
               stat -c '%a %U:%G %n' "$dir"
               sudo chown root:root "$dir"
@@ -38,8 +39,17 @@ jobs:
       - name: Stage tested controller
         run: |
           mkdir dist
+          vsix=$(target/release/sentra-up vscode info | jq -r .vsix)
+          cp "$vsix" "dist/extension-${{ matrix.arch }}.vsix"
           cp target/release/sentra-up "dist/sentra-up-linux-${{ matrix.arch }}"
           target/release/sentra-up --version > "dist/version-${{ matrix.arch }}"
+      - name: Test the packaged VSIX in VS Code
+        if: matrix.arch == 'x86_64'
+        run: |
+          curl --fail --show-error --silent --location --retry 3 https://update.code.visualstudio.com/1.110.0/linux-x64/stable -o "$RUNNER_TEMP/code.tgz"
+          echo "a3f8ef5dea57b0ad7316d193632aa39c330f9e516d577d33994ca35ffc1b714f  $RUNNER_TEMP/code.tgz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/code.tgz" -C "$RUNNER_TEMP"
+          xvfb-run -a python3 tests/vscode/host.py "$RUNNER_TEMP/VSCode-linux-x64" dist/extension-x86_64.vsix target/release/sentra-up
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: controller-${{ matrix.arch }}

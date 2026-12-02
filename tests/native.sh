@@ -59,6 +59,9 @@ cmd=("$cli" --source-root "$lab/sources" --output-root "$lab/output")
 "${cmd[@]}" inspect all > /dev/null
 CARGO_NET_OFFLINE=true "${cmd[@]}" build all --version 0.1.0 > "$lab/packages"
 test "$(wc -l < "$lab/packages")" -eq 4
+SENTRAUP_CLIENT=vscode "${cmd[@]}" prepare physics --from source --version 0.1.0 </dev/null |
+  jq -e '.artifact_verified and .component=="physics"' >/dev/null
+"$cli" operations | jq -e 'any(.[]; .channel=="vscode" and .operation=="prepare" and .status=="done")' >/dev/null
 "$cli" setup --root "$lab/image"
 test -x "$lab/image/usr/local/bin/sentra-up"
 test -f "$lab/image/etc/systemd/system/sentra-up.socket"

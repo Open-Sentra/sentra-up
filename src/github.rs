@@ -22,8 +22,18 @@ use tempfile::TempDir;
 
 pub const ORG: &str = "Open-Sentra";
 pub const ORG_URL: &str = "https://github.com/Open-Sentra";
+#[derive(Debug)]
+pub struct ReleaseUnavailable;
+impl std::fmt::Display for ReleaseUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("No accessible release for this engine and architecture")
+    }
+}
+impl std::error::Error for ReleaseUnavailable {}
+
 pub struct Github {
     authenticated: bool,
+    progress_to_stderr: bool,
 }
 
 #[derive(Deserialize)]
@@ -45,14 +55,24 @@ fn hex(s: &str, length: usize) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 impl Github {
-    pub fn connect() -> Self {
+    pub fn connect(progress_to_stderr: bool) -> Self {
         let authenticated = Command::new("gh")
             .args(["auth", "token", "--hostname", "github.com"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
             .is_ok_and(|s| s.success());
-        Self { authenticated }
+        Self {
+            authenticated,
+            progress_to_stderr,
+        }
+    }
+    fn progress(&self, message: std::fmt::Arguments<'_>) {
+        if self.progress_to_stderr {
+            eprintln!("{message}");
+        } else {
+            println!("{message}");
+        }
     }
     fn request(
         &self,
@@ -140,29 +160,34 @@ impl Github {
                 "Directory exists but contains no Git repository: {}",
                 dest.display()
             );
-            println!(
+            self.progress(format_args!(
                 "Using existing repository: {}",
                 terminal::field(dest.display())
-            );
+            ));
             return Ok(());
         }
         let scratch = TempDir::new_in(root)?;
         let checkout = scratch.path().join("checkout");
         let remote = format!("{ORG}/{}", engine.project);
-        println!("{remote} → {}", terminal::field(dest.display()));
+        self.progress(format_args!(
+            "{remote} → {}",
+            terminal::field(dest.display())
+        ));
         if self.authenticated {
             terminal::build_tool(
                 Command::new("gh")
                     .args(["repo", "clone", &format!("github.com/{remote}")])
-                    .arg(&checkout),
-                false,
+                    .arg(&checkout)
+                    .stdout(Stdio::from(io::stderr())),
+                true,
             )?;
         } else {
             terminal::build_tool(
                 Command::new("git")
                     .args(["clone", "--", &format!("https://github.com/{remote}.git")])
-                    .arg(&checkout),
-                false,
+                    .arg(&checkout)
+                    .stdout(Stdio::from(io::stderr())),
+                true,
             )?;
         }
         rustix::fs::renameat_with(
@@ -184,7 +209,8 @@ impl Github {
                 "Could not fetch an accessible release for {}",
                 engine.project
             )
-        })?;
+        })
+        .context(ReleaseUnavailable)?;
         let arch = std::env::consts::ARCH;
         let name = archive::asset_name(engine, arch);
         let asset = release
@@ -197,7 +223,8 @@ impl Github {
                     "{} {} contains neither {name} nor {}",
                     engine.project, release.tag_name, engine.binary
                 )
-            })?;
+            })
+            .context(ReleaseUnavailable)?;
         let digest = asset
             .digest
             .as_deref()
@@ -212,12 +239,12 @@ impl Github {
         fs::create_dir_all(&releases)?;
         let scratch = TempDir::new_in(&releases)?;
         let file = scratch.path().join("asset");
-        println!(
+        self.progress(format_args!(
             "{} {} · {}",
             engine.project,
             terminal::field(&release.tag_name),
             terminal::field(&asset.name)
-        );
+        ));
         let mut target = File::create_new(&file)?;
         let mut transfer = Transfer::new(&mut target, Some(asset.size));
         self.request(

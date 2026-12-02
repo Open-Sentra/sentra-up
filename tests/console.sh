@@ -107,6 +107,10 @@ grep -Fq 'The source repositories are ready' "$work/welcome-source"
 printf '1\nn\nn\nexit\n' | "${cmd[@]}" > "$work/welcome-release"
 grep -Fq 'Verified' "$work/welcome-release"
 
+# The IDE consumes this command without a TTY. Only its JSON result belongs on stdout.
+SENTRAUP_CLIENT=vscode "${cmd[@]}" prepare tap --from release </dev/null |
+  jq -e '.artifact_verified and .component=="tap" and (.path|startswith("/"))' >/dev/null
+if "${cmd[@]}" prepare cartograph --from release </dev/null; then exit 1; else test "$?" -eq 3; fi
 printf 'get tap --from release --root "%s"\ny\n\nexit\n' "$work/image with space" | PUBLIC_ONLY=yes "${cmd[@]}" > "$work/archive-run"
 test -f "$work/image with space/var/lib/sentra-up/tap.json"
 printf 'y\n\n' | "${cmd[@]}" get physics --from release --root "$work/raw-image"
@@ -128,6 +132,8 @@ if printf 'y\n1.2.3\n' | "${cmd[@]}" get physics --from source; then exit 1; fi
 grep -Fq 'dirty checkout' "$work/checkouts/sentra-physics/Cargo.toml"
 
 printf 'bad bytes' > "$ASSETS/tap-asset"
+# Corrupt downloads must fail verification without offering a source fallback.
+if "${cmd[@]}" prepare tap --from release </dev/null; then exit 1; else test "$?" -eq 1; fi
 if "${cmd[@]}" get tap --from release --root "$work/raw-image" </dev/null; then exit 1; fi
 # A link in an archive with a matching transport digest must still be rejected.
 mkdir -p "$work/links/$(basename "$tap")"
