@@ -1,0 +1,53 @@
+[
+  {
+    "label": "Sentra Up: Console",
+    "command": "./.zed/sentra-up-task",
+    "args": ["$ZED_WORKTREE_ROOT", "console"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "use_new_terminal": true,
+    "reveal": "always"
+  },
+  {
+    "label": "Sentra Up: Services",
+    "command": "./.zed/sentra-up-task",
+    "args": ["$ZED_WORKTREE_ROOT", "services"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "always"
+  },
+  {
+    "label": "Sentra Up: Packages",
+    "command": "./.zed/sentra-up-task",
+    "args": ["$ZED_WORKTREE_ROOT", "packages"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "always"
+  },
+  {
+    "label": "Sentra Up: Recent Operations",
+    "command": "./.zed/sentra-up-task",
+    "args": ["$ZED_WORKTREE_ROOT", "operations"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "always"
+  },
+  {
+    "label": "Sentra Up: Installation Plans",
+    "command": "./.zed/sentra-up-task",
+    "args": ["$ZED_WORKTREE_ROOT", "plan", "all"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "always"
+  },
+  {
+    "label": "Sentra Up: Health Checks",
+    "command": "./.zed/sentra-up-task",
+    "args": ["$ZED_WORKTREE_ROOT", "doctor", "--json"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "always"
+  },
+  {
+    "label": "Sentra Up: Prepare and Start All",
+    "command": "./.zed/sentra-up-task",
+    "args": ["$ZED_WORKTREE_ROOT", "configure", "start"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "use_new_terminal": true,
+    "reveal": "always"
+  }
+]

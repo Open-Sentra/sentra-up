@@ -2,3 +2,4 @@ user-notes.md
 __pycache__/
 .pytest_cache/
 /target/
+/zed/target/

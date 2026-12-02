@@ -8,7 +8,7 @@
 
 Sentra Up installs and operates Sentra engines on Linux. Download a prebuilt engine from GitHub Releases or build one from source. The command line, interactive console and local web panel all support the same installation workflow.
 
-[Installation](#install-sentra-up) · [Console](#interactive-console) · [Choosing a package](#choose-an-engine-package) · [VS Code](#vs-code) · [Web panel](#web-panel) · [Manager walkthrough](#install-manager) · [Engine management](#manage-all-four-engines) · [Troubleshooting](#troubleshooting)
+[Installation](#install-sentra-up) · [Console](#interactive-console) · [Choosing a package](#choose-an-engine-package) · [VS Code](#vs-code) · [Zed](#zed) · [Web panel](#web-panel) · [Manager walkthrough](#install-manager) · [Engine management](#manage-all-four-engines) · [Troubleshooting](#troubleshooting)
 
 ## Install Sentra Up
 
@@ -77,6 +77,18 @@ The controller stages its matching VSIX under `/usr/local/share/sentra-up/vscode
 4. Open **Recent Operations** for the result and details. IDE operations carry the `vscode` channel in the shared journal. Use **Refresh** after changes made outside the IDE. The terminal button opens the interactive console on the same workspace host.
 
 For automation, `sentra-up prepare tap --from release` and `sentra-up prepare tap --from source --version 1.2.0` verify one package and write its path and release ID to JSON on stdout. Progress goes to stderr. Exit status 3 reports an inaccessible release or missing architecture asset. Installation is a separate action.
+
+## Zed
+
+The Zed extension in [`zed/`](zed/) adds read-only Sentra tools to Zed's Agent panel: service state, recent operations, prepared packages and engine plans. It uses the installed `/usr/local/bin/sentra-up` controller on the Linux host. Build and install the matching controller first, then in Zed choose **Extensions → Install Dev Extension** and select this repository's `zed/` directory. The extension does not install or change services. Zed's current extension API does not expose VS Code-style custom sidebars or command palette commands; the operator interface uses Zed tasks and the integrated terminal.
+
+This repository already has `.zed/tasks.json`. Open this repository in Zed and run **task: spawn** to choose **Sentra Up: Console**, **Services**, **Packages**, **Recent Operations**, **Installation Plans**, **Health Checks** or **Prepare and Start All**. To use the tasks when opening another engine checkout or their shared parent, copy the task files into that Zed worktree without replacing an existing task file:
+
+```bash
+python3 /path/to/sentra-up/scripts/install-zed-tasks.py /path/to/sentra-tap
+```
+
+If that checkout already has `.zed/tasks.json`, the installer leaves it untouched and asks for a manual merge. Tasks resolve an engine checkout to its parent workspace, so the same tasks work when Zed opens one engine or the shared parent. The controller must be available at `/usr/local/bin/sentra-up` on that host. **Prepare and Start All** runs the existing interactive controller flow in Zed's terminal, including its review and administrator authorization prompts. Task-originated operations have the `zed` channel in the local activity log. Zed's MCP extension mechanism is [scheduled for deprecation](https://zed.dev/docs/extensions/mcp-extensions); the task interface remains independent of it.
 
 ## Choose an engine package
 

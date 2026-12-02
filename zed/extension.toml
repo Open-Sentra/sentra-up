@@ -1,0 +1,9 @@
+id = "sentra-up"
+name = "Sentra Up"
+version = "0.1.0"
+schema_version = 1
+authors = ["Open-Sentra"]
+description = "Read Sentra engine state and operations in Zed's Agent panel."
+repository = "https://github.com/Open-Sentra/sentra-up"
+
+[context_servers.sentra-up]

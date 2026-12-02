@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tomllib
 
 repo = os.environ["GITHUB_REPOSITORY"]
 commit = os.environ["GITHUB_SHA"]
@@ -46,6 +47,11 @@ def publish():
     extension = dist / f"sentra-up-vscode-{match[1]}.vsix"
     extension.write_bytes(embedded[0].read_bytes())
     files.append(extension)
+    zed_version = tomllib.loads(Path("zed/extension.toml").read_text())["version"]
+    zed_extension = dist / f"sentra-up-zed-{zed_version}.tar.gz"
+    if not zed_extension.is_file():
+        raise ValueError("tested Zed extension archive is missing")
+    files.append(zed_extension)
     sums = dist / "SHA256SUMS"
     sums.write_text("".join(f"{digest(f)}  {f.name}\n" for f in files))
     files.append(sums)
@@ -70,6 +76,7 @@ def publish():
     notes.write_text(f"""Sentra Up {tag} for Linux x86-64 and ARM64. Both native builds passed the CLI, web panel and systemd integration tests.
 
 The same VS Code extension is embedded in both controllers and available below as `{extension.name}`.
+The Zed extension source is available as `{zed_extension.name}`. Its WebAssembly build passed in CI; installation inside Zed requires the matching controller and a manual dev-extension import.
 
 ## Changes
 
@@ -95,6 +102,11 @@ Run `sentra-up vscode install` as your VS Code user to install the bundled exten
 Alternatively download `{extension.name}`, check it against `SHA256SUMS` and select **Extensions: Install from VSIX**.
 For Remote SSH, open the SSH workspace and run the install command in its integrated terminal.
 [VS Code operator guide](https://github.com/{repo}/blob/{tag}/README.md#vs-code)
+
+## Zed
+
+Verify `{zed_extension.name}` with `SHA256SUMS`, extract it, then choose **Extensions → Install Dev Extension** in Zed and select the extracted directory. The Agent panel provides read-only Sentra tools. Use the repository's `.zed/tasks.json` for terminal operations.
+[Zed operator guide](https://github.com/{repo}/blob/{tag}/README.md#zed)
 
 [Source at this release](https://github.com/{repo}/tree/{commit}) · [Operator guide](https://github.com/{repo}/blob/{tag}/README.md)
 """)

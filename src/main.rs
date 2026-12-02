@@ -17,6 +17,7 @@ mod service;
 mod update;
 mod vscode;
 mod web;
+mod zed;
 
 use anyhow::{ensure, Context, Result};
 use catalog::selection;
@@ -88,6 +89,9 @@ enum Cmd {
         #[arg(value_enum, default_value = "info")]
         action: vscode::Action,
     },
+    /// Serve read-only Sentra tools to the Zed Agent panel over stdio
+    #[command(hide = true)]
+    ZedMcp,
     /// Prepare and verify one engine package, printing its details as JSON
     Prepare {
         component: String,
@@ -281,6 +285,7 @@ impl Cmd {
                 | Self::Serve
                 | Self::Update { .. }
                 | Self::Vscode { .. }
+                | Self::ZedMcp
                 | Self::Github { .. }
                 | Self::License { .. }
                 | Self::Overview
@@ -379,6 +384,7 @@ fn execute(cli: &Cli) -> Result<()> {
         }
         Cmd::Configure(options) => configure::run(cli, options)?,
         Cmd::Vscode { action } => vscode::run(*action)?,
+        Cmd::ZedMcp => zed::serve()?,
         Cmd::Prepare {
             component,
             from,

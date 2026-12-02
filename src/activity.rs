@@ -338,6 +338,9 @@ pub fn tracked(cli: &Cli, f: impl FnOnce() -> Result<()>) -> Result<()> {
         journal.begin(
             if crate::vscode::client() {
                 "vscode"
+            } else if env::var_os("SENTRAUP_CLIENT").as_deref() == Some(std::ffi::OsStr::new("zed"))
+            {
+                "zed"
             } else {
                 "cli"
             },

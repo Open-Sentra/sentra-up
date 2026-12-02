@@ -25,6 +25,12 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --release --locked
+      - name: Check and package the Zed extension
+        if: matrix.arch == 'x86_64'
+        run: |
+          rustup target add wasm32-wasip2
+          cargo check --manifest-path zed/Cargo.toml --target wasm32-wasip2 --locked
+          python3 .github/pack_zed.py dist
       - run: python3 tests/update.py target/release/sentra-up
       - name: Prepare appliance binary directories on the disposable hosted runner
         run: |
@@ -38,7 +44,7 @@ jobs:
       - run: tests/native.sh target/release/sentra-up --disposable-systemd
       - name: Stage tested controller
         run: |
-          mkdir dist
+          mkdir -p dist
           vsix=$(target/release/sentra-up vscode info | jq -r .vsix)
           cp "$vsix" "dist/extension-${{ matrix.arch }}.vsix"
           cp target/release/sentra-up "dist/sentra-up-linux-${{ matrix.arch }}"
