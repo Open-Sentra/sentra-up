@@ -391,7 +391,7 @@ fn check_new_stack() -> Result<()> {
     );
     Ok(())
 }
-pub(super) fn apply(cli: &Cli, p: &Preview) -> Result<()> {
+pub(super) fn apply(cli: &Cli, p: &Preview, action: Action) -> Result<()> {
     let root = Path::new("/");
     // The controller installs group-readable configs even with a private login umask.
     unsafe {
@@ -445,7 +445,9 @@ pub(super) fn apply(cli: &Cli, p: &Preview) -> Result<()> {
         "Selected trust key changed"
     );
     let scratch = TempDir::new_in(&state)?;
+    let install_lock = host::lock(root)?;
     let mut pkgs = BTreeMap::new();
+    let mut verified = Vec::new();
     let mut package_locks = Vec::new();
     for e in &p.engines {
         let source = e.package.as_ref().context("Missing artifact")?;
@@ -461,22 +463,29 @@ pub(super) fn apply(cli: &Cli, p: &Preview) -> Result<()> {
             e.id
         );
         pkgs.insert(e.id.clone(), path);
+        verified.push(v);
     }
+    let rules = host::TapRules::resolve(root, &pkgs["tap"], catalog::engine("tap")?)?;
     ensure!(
-        host::TapRules::discover(root, &pkgs["tap"], catalog::engine("tap")?)?
-            == p.tap_rule_directory,
+        p.tap_rule_directory
+            .is_none_or(|expected| rules == expected),
         "The TAP rule directory changed. Review the plan again."
     );
-    let configs = render::settings(p, &pkgs, &acquire::source_dir(cli)?)?;
+    println!("TAP rule directory: {}", rules.dir());
+    let installs = verified
+        .iter()
+        .map(|v| host::prepare_engine(root, &pkgs[v.engine.id], v, Some(rules)))
+        .collect::<Result<Vec<_>>>()?;
+    let configs = render::settings(p, &pkgs, &acquire::source_dir(cli)?, rules)?;
     if read_settings()?.is_none() {
         check_new_stack()?;
-        for (path, data) in &configs {
-            if Path::new(path).try_exists()? {
-                ensure!(
-                    fs::read(path)? == data.as_bytes(),
-                    "Existing configuration differs: {path}"
-                );
-            }
+    }
+    for (path, data) in &configs {
+        if Path::new(path).try_exists()? {
+            ensure!(
+                fs::read(path)? == data.as_bytes(),
+                "Existing configuration differs: {path}"
+            );
         }
     }
     put(SETTINGS, &serde_json::to_vec_pretty(s)?, 0o644, 0)?;
@@ -486,8 +495,8 @@ pub(super) fn apply(cli: &Cli, p: &Preview) -> Result<()> {
         None => generated_key()?,
     };
     stdin_cmd(Command::new("/usr/bin/systemd-sysusers").arg("-"),b"u sentra-up-kafka - \"Sentra Kafka\"\nu sentra-up-redis - \"Sentra Redis\"\nu sentra-up-migrate - \"Sentra migration\"\n")?;
-    for e in catalog::ENGINES {
-        host::install_profile(&pkgs[e.id], root, None, Some(p.tap_rule_directory))?;
+    for install in installs {
+        install.install(root, None)?;
     }
     let cart = id("sentra-cartograph", "-g")?;
     let migrate = id("sentra-up-migrate", "-g")?;
@@ -525,6 +534,13 @@ pub(super) fn apply(cli: &Cli, p: &Preview) -> Result<()> {
     install_units(p)?;
     provision_data(p, &roles)?;
     put(COMPLETE, b"sentra-up shared host v1\n", 0o644, 0)?;
+    // The service takes its own shared install lock during start. Keep the
+    // configure lock until this selection has completed its readiness checks.
+    drop(install_lock);
+    if action == Action::Start {
+        start_services()?;
+        readiness(s)?;
+    }
     Ok(())
 }
 

@@ -6,7 +6,6 @@ use std::{
     io,
     os::{fd::AsRawFd, unix::fs::MetadataExt},
     path::{Path, PathBuf},
-    process::Stdio,
 };
 
 pub(crate) fn installed(engine: &Engine) -> Result<Option<String>> {
@@ -18,39 +17,6 @@ pub(crate) fn installed(engine: &Engine) -> Result<Option<String>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
-}
-
-fn check_installed(v: &package::Verified) -> Result<()> {
-    // Legacy packages can only be copied to a prefix or run in the foreground.
-    if v.legacy {
-        return Ok(());
-    }
-    let id = match installed(v.engine) {
-        Err(e)
-            if e.downcast_ref::<io::Error>()
-                .is_some_and(|e| e.kind() == io::ErrorKind::PermissionDenied) =>
-        {
-            let mut cmd = console::native_command(true, crate::web::jobs::is_web_get())?;
-            let reply = cmd
-                .args(["installed-release", v.engine.id])
-                .stderr(Stdio::inherit())
-                .output()?;
-            ensure!(
-                reply.status.success(),
-                "Could not verify the installed {} release. The package was kept.",
-                v.engine.id
-            );
-            serde_json::from_slice(&reply.stdout).context("Invalid installed release response")?
-        }
-        result => result?,
-    };
-    ensure!(
-        id.as_deref() != Some(&v.id),
-        "Package {} is the installed {} release and must be kept.",
-        v.id,
-        v.engine.id
-    );
-    Ok(())
 }
 
 pub(super) fn run(out: &Path, requested: Option<&str>, yes: bool, dry_run: bool) -> Result<()> {
@@ -144,9 +110,6 @@ pub(super) fn run(out: &Path, requested: Option<&str>, yes: bool, dry_run: bool)
     if !dry_run && !yes && !acquire::yes(&prompt)? {
         println!("Removal cancelled.");
         return Ok(());
-    }
-    if !all {
-        check_installed(&packages[0].0)?;
     }
     if dry_run {
         for (v, _) in &packages {

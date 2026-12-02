@@ -17,7 +17,11 @@ use std::{
     process::Command,
 };
 use tempfile::{NamedTempFile, TempDir};
+mod publish;
+use publish::{publish, Inventory, Publication};
 mod tap_rules;
+#[cfg(test)]
+mod tests;
 pub(crate) use tap_rules::TapRules;
 
 pub const STATE: &str = "/var/lib/sentra-up";
@@ -98,7 +102,7 @@ fn directories(p: &Path, mode: u32) -> Result<()> {
     fs::DirBuilder::new().recursive(true).mode(mode).create(p)?;
     Ok(())
 }
-fn lock(root: &Path) -> Result<File> {
+pub(crate) fn lock(root: &Path) -> Result<File> {
     // Host install commands run in a dedicated single-threaded CLI process.
     // Keep newly created system directories traversable and administrator-owned
     // regardless of the developer or sudo session's umask.
@@ -128,38 +132,6 @@ fn fingerprint(root: &Path, p: &Path, mode: u32, digest: &str) -> Result<()> {
         p.display()
     );
     Ok(())
-}
-// Preflight the whole set, then publish complete files without replacing an existing inode.
-// An interrupted installation can resume by matching the files already published.
-fn publish(root: &Path, entries: &[Entry]) -> Result<BTreeMap<String, (u32, String)>> {
-    let mut inventory = BTreeMap::new();
-    for e in entries {
-        let dst = destination(root, &e.dest)?;
-        let digest = e.digest()?;
-        if dst.try_exists()? {
-            fingerprint(root, &dst, e.mode, &digest)?;
-        }
-        inventory.insert(e.dest.clone(), (e.mode, digest));
-    }
-    for e in entries {
-        let dst = destination(root, &e.dest)?;
-        if dst.try_exists()? {
-            continue;
-        }
-        let parent = dst.parent().unwrap();
-        directories(parent, 0o755)?;
-        let mut tmp = NamedTempFile::new_in(parent)?;
-        match &e.data {
-            Payload::File(src) => {
-                io::copy(&mut File::open(src)?, &mut tmp)?;
-            }
-            Payload::Text(data) => tmp.write_all(data)?,
-        }
-        tmp.as_file()
-            .set_permissions(fs::Permissions::from_mode(e.mode))?;
-        tmp.persist_noclobber(dst)?;
-    }
-    Ok(inventory)
 }
 const CLI_PATH: &str = "/usr/local/bin/sentra-up";
 
@@ -210,7 +182,7 @@ pub fn setup(root: &Path, upgrade: bool) -> Result<()> {
                 &unit.digest()?,
             )?;
         }
-        publish(&root, &[extension])?;
+        publish(&root, vec![extension])?;
         if hash(&exe)? != hash(&dest)? {
             let mut tmp = NamedTempFile::new_in(dir)?;
             io::copy(&mut File::open(exe)?, &mut tmp)?;
@@ -221,7 +193,7 @@ pub fn setup(root: &Path, upgrade: bool) -> Result<()> {
     } else {
         let mut entries = vec![Entry::file(exe, CLI_PATH, 0o755), extension];
         entries.extend(units);
-        publish(&root, &entries)
+        publish(&root, entries)
             .context("controller setup (use setup --upgrade for a previous installation)")?;
     }
     if !have_alias {
@@ -249,6 +221,13 @@ pub fn receipt(e: &Engine) -> String {
     format!("{STATE}/{}.json", e.id)
 }
 pub fn validate_installed(root: &Path, e: &Engine, check_files: bool) -> Result<()> {
+    if check_files {
+        ensure!(
+            !destination(root, &pending(e))?.try_exists()?,
+            "{} upgrade is incomplete. Retry configure with the selected package",
+            e.id
+        );
+    }
     let r: Receipt = serde_json::from_slice(
         &fs::read(destination(root, &receipt(e))?)
             .with_context(|| format!("{} is not installed by sentra-up", e.id))?,
@@ -336,14 +315,6 @@ pub(crate) fn engine_entries(pkg: &Path, v: &package::Verified) -> Vec<Entry> {
     entries
 }
 pub fn install(p: &Path, root: &Path, config: Option<&Path>) -> Result<()> {
-    install_profile(p, root, config, None)
-}
-pub(crate) fn install_profile(
-    p: &Path,
-    root: &Path,
-    config: Option<&Path>,
-    shared_rules: Option<TapRules>,
-) -> Result<()> {
     crate::activity::step(&format!("Engine installation target: {}", root.display()));
     let root = root_path(root)?;
     let _package_lock = package::hold_directory(p)?;
@@ -351,29 +322,71 @@ pub(crate) fn install_profile(
     let tmp = TempDir::new_in(path(&root, STATE))?;
     let pkg = package::snapshot(p, tmp.path())?;
     let v = package::verify(&pkg)?;
+    let plan = prepare_engine(&root, &pkg, &v, None)?;
+    let config = config.map(fs::read).transpose()?;
+    if let Some(data) = &config {
+        let dst = destination(&root, v.engine.prerequisites[0])?;
+        if dst.try_exists()? {
+            ensure!(
+                fs::symlink_metadata(&dst)?.is_file() && fs::read(dst)? == *data,
+                "existing configuration differs"
+            );
+        }
+    }
+    plan.install(&root, config.as_deref())
+}
+
+fn pending(e: &Engine) -> String {
+    format!("{STATE}/{}.pending", e.id)
+}
+
+pub(crate) struct EngineInstall {
+    engine: &'static Engine,
+    shared: bool,
+    files: Publication,
+    receipt: Publication,
+    upgrade_from: Option<String>,
+    release_id: String,
+    marker: Option<Publication>,
+}
+
+// The caller holds install.lock and supplies a verified private package snapshot.
+pub(crate) fn prepare_engine(
+    root: &Path,
+    pkg: &Path,
+    v: &package::Verified,
+    shared_rules: Option<TapRules>,
+) -> Result<EngineInstall> {
     ensure!(
         !v.legacy,
         "v1 packages support --prefix and run; rebuild for native service units"
     );
     let e = v.engine;
-    let mut entries = engine_entries(&pkg, &v);
-    let sys = sysusers_path(e);
-    let tmpfiles = tmpfiles_path(e);
+    let mut entries = engine_entries(pkg, v);
     let receipt_path = receipt(e);
-    let existing = destination(&root, &receipt_path)?;
+    let existing = destination(root, &receipt_path)?;
+    let marker = destination(root, &pending(e))?;
+    let resuming = marker.try_exists()?;
     let mut rules = shared_rules.unwrap_or_default();
+    let mut previous = Inventory::new();
+    let mut receipt_inventory = Inventory::new();
+    let mut upgrade_from = None;
     if existing.try_exists()? {
-        let prev: Receipt = serde_json::from_slice(&fs::read(existing)?)?;
-        ensure!(
-            prev.release_id == v.id,
-            "another release is installed: {}",
-            prev.release_id
-        );
+        let bytes = fs::read(&existing)?;
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        fingerprint(root, &existing, 0o644, &digest)?;
+        receipt_inventory.insert(receipt_path.clone(), (0o644, digest));
+        let prev: Receipt = serde_json::from_slice(&bytes)?;
+        if prev.release_id != v.id {
+            ensure!(shared_rules.is_some(), "another release is installed: {}. Use configure start to select and upgrade the installed engines", prev.release_id);
+            upgrade_from = Some(prev.release_id.clone());
+        }
         if e.id == "tap" {
             rules = TapRules::recorded(&prev, e)?;
             ensure!(shared_rules.is_none_or(|planned| planned == rules),
                 "Installed TAP rules in {} differ from the verified package. Restore the files recorded in the TAP receipt before retrying.", rules.dir());
         }
+        previous = prev.files;
     }
     if e.id == "tap" && rules == TapRules::Packaged {
         for entry in &mut entries {
@@ -386,17 +399,7 @@ pub(crate) fn install_profile(
             }
         }
     }
-    let config = config.map(fs::read).transpose()?;
-    if let Some(data) = &config {
-        let dst = destination(&root, e.prerequisites[0])?;
-        if dst.try_exists()? {
-            ensure!(
-                fs::symlink_metadata(&dst)?.is_file() && fs::read(dst)? == *data,
-                "existing configuration differs"
-            );
-        }
-    }
-    if live(&root) {
+    if live(root) {
         for asset in e.assets {
             if let Some(unit) = asset
                 .dest
@@ -414,57 +417,111 @@ pub(crate) fn install_profile(
             }
         }
     }
-    let files = publish(&root, &entries)?;
-    if live(&root) {
-        if !e.sysusers.is_empty() {
-            checked(Command::new("/usr/bin/systemd-sysusers").arg(&sys))?;
-        }
-        if e.id == "cartograph" {
-            checked(
-                Command::new("/usr/bin/systemd-sysusers")
-                    .arg("/usr/lib/sysusers.d/sentra-cartograph.conf"),
-            )?;
-        }
-        if !e.tmpfiles.is_empty() {
-            checked(
-                Command::new("/usr/bin/systemd-tmpfiles")
-                    .arg("--create")
-                    .arg(&tmpfiles),
-            )?;
-        }
-        for name in e.upstream_tmp {
-            if shared_rules.is_some() && *name == "sentra-redis" {
-                continue;
-            }
-            let mut cmd = Command::new("/usr/bin/systemd-tmpfiles");
-            cmd.arg("--create");
-            if shared_rules.is_some() && *name == "sentra-cartograph" {
-                cmd.arg("--exclude-prefix=/etc/sentra/pgbackrest");
-            }
-            checked(cmd.arg(format!("/usr/lib/tmpfiles.d/{name}.conf")))?;
-        }
-        checked(systemctl().arg("daemon-reload"))?;
-    }
-    if let Some(data) = &config {
-        install_config(&root, e, data)?;
-    }
-    publish(
-        &root,
-        &[Entry::text(
-            serde_json::to_vec(&Receipt {
-                release_id: v.id,
-                files,
-            })?,
-            &receipt_path,
-        )],
+    let empty = Inventory::new();
+    let files = Publication::prepare(
+        root,
+        entries,
+        if upgrade_from.is_some() {
+            &previous
+        } else {
+            &empty
+        },
     )?;
-    println!(
-        "{} installed in {} ({})",
-        e.id,
-        crate::console::terminal::field(root.display()),
-        e.unit
-    );
-    Ok(())
+    ensure!(previous.keys().all(|path| files.files.contains_key(path)), "Unexpected paths in the installed {} receipt. Review the installed inventory before changing releases", e.id);
+    let record = Receipt {
+        release_id: v.id.clone(),
+        files: files.files.clone(),
+    };
+    let bytes = serde_json::to_vec(&record)?;
+    // Pin the entire inventory across retries, including builds that reuse an ID.
+    let marker = if upgrade_from.is_some() || resuming {
+        Some(Publication::prepare(root, vec![Entry::text(&bytes, &pending(e))], &empty)
+            .with_context(|| format!("{} has an unfinished upgrade. Retry configure with the previously selected package", e.id))?)
+    } else {
+        None
+    };
+    let receipt = Publication::prepare(
+        root,
+        vec![Entry::text(bytes, &receipt_path)],
+        if upgrade_from.is_some() {
+            &receipt_inventory
+        } else {
+            &empty
+        },
+    )?;
+    Ok(EngineInstall {
+        engine: e,
+        shared: shared_rules.is_some(),
+        files,
+        receipt,
+        upgrade_from,
+        release_id: v.id.clone(),
+        marker,
+    })
+}
+
+impl EngineInstall {
+    pub(crate) fn install(&self, root: &Path, config: Option<&[u8]>) -> Result<()> {
+        let e = self.engine;
+        let sys = sysusers_path(e);
+        let tmpfiles = tmpfiles_path(e);
+        if let Some(marker) = &self.marker {
+            marker.commit(root)?;
+        }
+        if let Some(old) = &self.upgrade_from {
+            println!("Upgrading {}: {} -> {}", e.id, old, self.release_id);
+            if live(root) {
+                checked(systemctl().args(["stop", e.unit]))?;
+            }
+        }
+        self.files.commit(root)?;
+        if live(root) {
+            if !e.sysusers.is_empty() {
+                checked(Command::new("/usr/bin/systemd-sysusers").arg(&sys))?;
+            }
+            if e.id == "cartograph" {
+                checked(
+                    Command::new("/usr/bin/systemd-sysusers")
+                        .arg("/usr/lib/sysusers.d/sentra-cartograph.conf"),
+                )?;
+            }
+            if !e.tmpfiles.is_empty() {
+                checked(
+                    Command::new("/usr/bin/systemd-tmpfiles")
+                        .arg("--create")
+                        .arg(&tmpfiles),
+                )?;
+            }
+            for name in e.upstream_tmp {
+                if self.shared && *name == "sentra-redis" {
+                    continue;
+                }
+                let mut cmd = Command::new("/usr/bin/systemd-tmpfiles");
+                cmd.arg("--create");
+                if self.shared && *name == "sentra-cartograph" {
+                    cmd.arg("--exclude-prefix=/etc/sentra/pgbackrest");
+                }
+                checked(cmd.arg(format!("/usr/lib/tmpfiles.d/{name}.conf")))?;
+            }
+            checked(systemctl().arg("daemon-reload"))?;
+        }
+        if let Some(data) = config {
+            install_config(root, e, data)?;
+        }
+        self.receipt.commit(root)?;
+        if self.marker.is_some() {
+            let marker = destination(root, &pending(e))?;
+            fs::remove_file(&marker)?;
+            File::open(marker.parent().unwrap())?.sync_all()?;
+        }
+        println!(
+            "{} installed in {} ({})",
+            e.id,
+            crate::console::terminal::field(root.display()),
+            e.unit
+        );
+        Ok(())
+    }
 }
 
 pub fn install_policy(p: &Path, root: &Path) -> Result<()> {
@@ -501,7 +558,7 @@ pub fn install_policy(p: &Path, root: &Path) -> Result<()> {
             }
         }
     }
-    publish(&root, &entries)?;
+    publish(&root, entries)?;
     if live(&root) {
         checked(systemctl().arg("daemon-reload"))?;
     }

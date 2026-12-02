@@ -84,13 +84,13 @@ struct EngineReport {
     candidates: Vec<PathBuf>,
     service: String,
     config: String,
-    configured: bool,
+    configured: Option<bool>,
     missing: Vec<String>,
 }
 #[derive(Serialize)]
 struct Preview {
     settings: Settings,
-    tap_rule_directory: host::TapRules,
+    tap_rule_directory: Option<host::TapRules>,
     address: Option<Ipv4Addr>,
     interfaces: Vec<String>,
     docker: String,
@@ -353,7 +353,7 @@ fn selection(cli: &Cli, o: &Options) -> Result<Preview> {
     dirs.sort();
     dirs.dedup();
     let mut engines = Vec::new();
-    let mut tap_rule_directory = host::TapRules::default();
+    let mut tap_rule_directory = None;
     for e in catalog::ENGINES {
         let mut candidates = dirs
             .iter()
@@ -389,7 +389,7 @@ fn selection(cli: &Cli, o: &Options) -> Result<Preview> {
                     record_sha256 = Some(record_hash(p)?);
                     release = Some(v.id);
                     if e.id == "tap" {
-                        match host::TapRules::discover(Path::new("/"), p, e) {
+                        match host::TapRules::preview(Path::new("/"), p, e) {
                             Ok(layout) => tap_rule_directory = layout,
                             Err(err) => blockers.push(format!("TAP rules: {err:#}")),
                         }
@@ -409,10 +409,15 @@ fn selection(cli: &Cli, o: &Options) -> Result<Preview> {
             }
         }
         let load = system_state(e.unit, "LoadState");
+        let file_status = |name: &str| match fs::metadata(name) {
+            Ok(m) => Some(m.is_file()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(false),
+            Err(_) => None,
+        };
         let missing = e
             .prerequisites
             .iter()
-            .filter(|f| !Path::new(f).is_file())
+            .filter(|f| file_status(f) == Some(false))
             .map(|p| p.to_string())
             .collect();
         engines.push(EngineReport {
@@ -427,7 +432,7 @@ fn selection(cli: &Cli, o: &Options) -> Result<Preview> {
                 load
             },
             config: e.prerequisites[0].into(),
-            configured: Path::new(e.prerequisites[0]).is_file(),
+            configured: file_status(e.prerequisites[0]),
             missing,
         });
     }
@@ -469,7 +474,7 @@ fn selection(cli: &Cli, o: &Options) -> Result<Preview> {
         blockers,
         required_inputs,
         steps: vec![
-            "Install the four verified packages and provision operator access",
+            "Verify all four packages against installed files; stop and replace engines selected for upgrade",
             "Render Manager, TAP, Physics and Cartograph settings",
             "Protect Sentra endpoints and provision a separate Redis data directory",
             "Start persistent Docker Kafka, Kafka UI and PostgreSQL/pgvector",
@@ -491,16 +496,21 @@ fn show(p: &Preview) {
             e.id,
             e.service,
             e.release.as_deref().unwrap_or("missing package"),
-            if e.configured {
-                "configured"
-            } else {
-                "needs configuration"
+            match e.configured {
+                Some(true) => "configured",
+                Some(false) => "needs configuration",
+                None => "configuration status requires administrator access",
             }
         );
     }
     println!("Available capture interfaces: {}", p.interfaces.join(", "));
-    println!("TAP rule directory: {}", p.tap_rule_directory.dir());
-    if p.tap_rule_directory == host::TapRules::Packaged {
+    println!(
+        "TAP rule directory: {}",
+        p.tap_rule_directory
+            .map(host::TapRules::dir)
+            .unwrap_or("detect the existing layout with administrator access")
+    );
+    if p.tap_rule_directory == Some(host::TapRules::Packaged) {
         println!("  TAP will load the verified package rules from this directory. Existing rules in /opt/sentra-tap/rules stay in place.");
     }
     println!(
@@ -726,11 +736,7 @@ pub fn run(cli: &Cli, opts: &Options) -> Result<()> {
             "The host or selected packages changed. Review the plan again."
         );
     }
-    install::apply(cli, &p)?;
-    if o.action == Action::Start {
-        start_services()?;
-        install::readiness(&p.settings)?;
-    }
+    install::apply(cli, &p, o.action)?;
     println!("Kafka UI: http://127.0.0.1:{}", p.ports["kafka_ui"]);
     Ok(())
 }

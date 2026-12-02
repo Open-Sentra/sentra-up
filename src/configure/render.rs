@@ -116,6 +116,7 @@ pub(super) fn settings(
     p: &Preview,
     pkgs: &BTreeMap<String, PathBuf>,
     root: &Path,
+    rules: host::TapRules,
 ) -> Result<Files> {
     let s = &p.settings;
     let mut out = Files::new();
@@ -162,11 +163,8 @@ pub(super) fn settings(
     t["capture"]["interface"] = s.interface.clone().into();
     t["identity"]["tenant_id"] = s.tenant.clone().into();
     t["runtime"]["state_dir"] = "/var/lib/sentra-tap".into();
-    t["signatures"]["rules_files"] = vec![
-        p.tap_rule_directory.file("sentra.rules"),
-        p.tap_rule_directory.file("local.rules"),
-    ]
-    .into();
+    t["signatures"]["rules_files"] =
+        vec![rules.file("sentra.rules"), rules.file("local.rules")].into();
     t["output"]["kafka"]["brokers"] = broker.clone().into();
     t["output"]["kafka"]["topic"] = "sentra.features.v1".into();
     t["output"]["infrastructure_kafka"]["brokers"] = vec![broker.clone()].into();

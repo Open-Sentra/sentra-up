@@ -274,7 +274,7 @@ pub const GUIDES:&[Guide]=&[
     guide("inspect","Inspect the source repository","Inspection","Check the local Git commit, Cargo lockfile and service files used for the build."),
     guide("build","Build from source","Acquisition","Build the selected commit in a separate directory. The package records the version, source and file hashes."),
     guide("verify","Verify package integrity","Package","Compare files in the selected directory against the package inventory and SHA-256 records."),
-    guide("remove-package","Remove prepared packages","Package","Choose a release ID or all prepared packages in this workspace. Removing all includes the workspace copies of installed releases. Installed services and exported archives are kept."),
+    guide("remove-package","Remove prepared packages","Package","Choose a release ID or all prepared packages in this workspace. You can remove the workspace copy of an installed release. Installed services and exported archives are kept."),
     guide("pack","Create a release archive","Package","Convert a verified package into an archive for GitHub Releases."),
     guide("export-v2","Create a sentractl candidate","Package","Generate a v2 manifest for signing. Supply the signing key ID and a new output directory."),
     guide("install","Install a prepared package","Installation","Verify the package and install the engine files under the target root. Optionally supply a configuration file."),

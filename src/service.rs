@@ -96,6 +96,17 @@ fn handle(request: &str) -> Result<String> {
     if matches!(op, "stop" | "disable") {
         engines.reverse();
     }
+    // Hold a shared lock from preflight through the systemd operation. An
+    // upgrade takes the exclusive lock before inspecting or replacing files.
+    let _installation = if op != "status" {
+        let path = host::destination(Path::new("/"), &format!("{}/install.lock", host::STATE))?;
+        let file = std::fs::File::open(path).context("No managed installation lock")?;
+        file.try_lock_shared()
+            .context("Engine installation in progress. Retry after it completes")?;
+        Some(file)
+    } else {
+        None
+    };
     if op != "status" {
         for e in &engines {
             preflight(op, e)?;

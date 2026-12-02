@@ -174,7 +174,8 @@ def exercise(cli, lab, live):
             installed = next(p for p in packages if p["component"] == "control-plane")
             panel.start("remove-package", package=installed["id"])
             panel.reply(installed["id"], "y")
-            assert "is the installed" in panel.wait(expected="failed")["log"]
+            panel.wait()
+            assert not Path(installed["path"]).exists()
             spare = next(p for p in packages if p["component"] == "cartograph")
             panel.start("remove-package", package=spare["id"])
             panel.reply(spare["id"], "n")

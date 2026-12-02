@@ -224,7 +224,7 @@ function fields() {
     field("package", "Prepared release", {
       choices: [["", "Select a package"], ...model.inventory.filter((p) => !p.error).map((p) => [p.id, p.version + " · " + p.id]), ["all", "All prepared packages in this workspace"]],
       required: true,
-      hint: "Review the selection before confirming. All includes the workspace copies of installed releases.",
+      hint: "Confirm the workspace copies to remove. Installed engines keep running.",
     });
   else if (!useEngine && !["setup", "configure"].includes(op))
     field("package", "Package directory", {

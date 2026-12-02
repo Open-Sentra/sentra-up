@@ -212,6 +212,8 @@ sentra-up configure start --interface enp1s0 --tenant site-a \
   --socb-public-key /srv/site-keys/context-signer.json --yes
 ```
 
+To switch engine builds, run `sentra-up configure start` and select the prepared package for each engine. Sentra Up checks all four selections against the installed file inventories before stopping any engine. It stops engines whose release ID changes, replaces their verified files, and starts the stack with the selected builds. `configure apply` performs the same installation and leaves upgraded engines stopped. If interrupted, rerun the command with the same selections. Locally edited package files and conflicting configuration files are reported before replacement. The previous workspace copies are optional.
+
 The managed profile lives in `/etc/sentra-up/shared-host.json`. Repeating the same configuration reuses credentials, key material and data. A differing configuration file reports a conflict. The generated private signing key is stored at `/var/lib/sentra-up/shared-host/socb-signing-key.pk8` with mode 0600. Back it up with the installation's secrets. To inspect infrastructure, use `systemctl status sentra-up-infra.service` and `sudo docker compose -f /etc/sentra-up/compose.yaml ps`.
 
 | Engine | systemd unit | Required before startup |
@@ -247,7 +249,7 @@ In `status all`, check the Cartograph target and all three services. With the de
 | `get` cannot find a matching release | Check access to the engine repository and look for a release asset for the host architecture. If `get` offers a source build, use a repository you can access. |
 | Build stops with `dirty checkout` | Run `git status --short` in the engine repository. Select a clean commit or use a separate clean checkout. |
 | A service command cannot connect to the management socket | Run `systemctl status sentra-up.socket sentra-up.service`. The socket at `/run/sentra-up.sock` requires root access. Use `sudo` for the service command. |
-| `install` reports that another version is installed | Compare `/var/lib/sentra-up/<engine>.json` with the selected package. To upgrade the management tool itself, use the new binary to run `sudo ./target/release/sentra-up setup --upgrade`. |
+| `install` reports that another version is installed | Use `sentra-up configure start` to select replacement engine releases for the shared host. |
 | Cartograph ingest waits for Kafka offsets | Inspect `curl -s http://127.0.0.1:9465/ready` and `journalctl -u sentra-cartograph-ingest.service -b`. If an older build reports recurring `metadata_error` or `watermark_error` on an idle broker, select a Cartograph package built with the independent Kafka progress client (Cartograph commit `e3ec6c8` or a descendant). An empty topic can report `uninitialized_offset` with `ready: true`. |
 | A service will not start or its readiness check fails | Get the unit name from `status`. For example, `journalctl -u sentra-manager-api.service -b -n 50` shows recent Manager logs from this boot. Check the engine configuration and dependencies. |
 | A privileged web operation stops | Expand the operation output on **Operations**. If graphical approval is unavailable, run the operation from an authorized terminal. |
@@ -273,7 +275,7 @@ sentra-up remove-package all --dry-run
 sentra-up remove-package all
 ```
 
-With a single release ID, Sentra Up checks the local installation receipt and protects the installed release, including when the service is stopped. Reading a private receipt may require administrator authentication.
+You can remove the workspace copy of any prepared release, including the one currently installed. A writable workspace needs no administrator password. The installed engine has its own files and receipt.
 
 `remove-package all` lists every prepared package in the selected workspace and asks once before removing those directories from `releases/`. It includes workspace copies of installed releases. The installed engine files, services, exported archives, build plans and source repositories stay in place. Use `--dry-run` to preview or `remove-package all --yes` in a script. The web panel offers **All prepared packages in this workspace** under **Operations → Remove prepared packages**. In VS Code, choose **Remove All Prepared Packages** from the Packages view menu.
 

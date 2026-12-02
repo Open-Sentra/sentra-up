@@ -1,4 +1,4 @@
-use super::{destination, fingerprint, Receipt};
+use super::{destination, fingerprint, receipt, sysusers_path, Receipt};
 use crate::{catalog::Engine, package::hash};
 use anyhow::{ensure, Result};
 use serde::Serialize;
@@ -28,7 +28,27 @@ impl TapRules {
         format!("{}/{name}", self.dir())
     }
 
-    pub(crate) fn discover(root: &Path, pkg: &Path, tap: &Engine) -> Result<Self> {
+    // A private receipt can be unreadable in an operator preview. Defer that
+    // decision explicitly instead of guessing from the incoming rule bytes.
+    pub(crate) fn preview(root: &Path, pkg: &Path, tap: &Engine) -> Result<Option<Self>> {
+        if destination(root, &sysusers_path(tap))?.is_file() {
+            Ok(None)
+        } else {
+            Self::discover(root, pkg, tap).map(Some)
+        }
+    }
+
+    pub(crate) fn resolve(root: &Path, pkg: &Path, tap: &Engine) -> Result<Self> {
+        match fs::read(destination(root, &receipt(tap))?) {
+            Ok(bytes) => Self::recorded(&serde_json::from_slice(&bytes)?, tap),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                Self::discover(root, pkg, tap)
+            }
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    fn discover(root: &Path, pkg: &Path, tap: &Engine) -> Result<Self> {
         let managed = destination(root, PACKAGED)?;
         let mut separate = managed.try_exists()?;
         if separate {

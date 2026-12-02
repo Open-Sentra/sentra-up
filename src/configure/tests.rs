@@ -67,7 +67,7 @@ fn host_profile_renders_operator_and_network_into_separate_files() -> Result<()>
     }
     let mut p = Preview {
         settings: settings(),
-        tap_rule_directory: host::TapRules::Packaged,
+        tap_rule_directory: Some(host::TapRules::Packaged),
         address: None,
         interfaces: vec![],
         docker: String::new(),
@@ -83,7 +83,7 @@ fn host_profile_renders_operator_and_network_into_separate_files() -> Result<()>
         .iter()
         .map(|e| (e.id.to_owned(), dir.path().join(e.id)))
         .collect();
-    let files = render::settings(&p, &packages, dir.path())?;
+    let files = render::settings(&p, &packages, dir.path(), host::TapRules::Packaged)?;
     let toml = |s: &String| toml::from_str::<Value>(s);
     let m = toml(&files["/etc/sentra/manager-local-cli.toml"])?;
     assert_eq!(m["auth"]["local_cli_principals"][0]["uid"], 1234);
@@ -108,7 +108,7 @@ fn host_profile_renders_operator_and_network_into_separate_files() -> Result<()>
     p.settings.origin = Some("https://console.example.org".into());
     p.settings.exchange_url = Some("https://auth.example.org/exchange".into());
     p.settings.appliance_id = Some("site-1".into());
-    let files = render::settings(&p, &packages, dir.path())?;
+    let files = render::settings(&p, &packages, dir.path(), host::TapRules::Packaged)?;
     let m = toml(&files["/etc/sentra/sentra-manager.toml"])?;
     assert_eq!(m["auth"]["public_origin"], "https://console.example.org");
     assert_eq!(
