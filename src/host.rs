@@ -17,6 +17,8 @@ use std::{
     process::Command,
 };
 use tempfile::{NamedTempFile, TempDir};
+mod tap_rules;
+pub(crate) use tap_rules::TapRules;
 
 pub const STATE: &str = "/var/lib/sentra-up";
 const POLICY: &str =
@@ -334,13 +336,13 @@ pub(crate) fn engine_entries(pkg: &Path, v: &package::Verified) -> Vec<Entry> {
     entries
 }
 pub fn install(p: &Path, root: &Path, config: Option<&Path>) -> Result<()> {
-    install_profile(p, root, config, false)
+    install_profile(p, root, config, None)
 }
 pub(crate) fn install_profile(
     p: &Path,
     root: &Path,
     config: Option<&Path>,
-    shared: bool,
+    shared_rules: Option<TapRules>,
 ) -> Result<()> {
     crate::activity::step(&format!("Engine installation target: {}", root.display()));
     let root = root_path(root)?;
@@ -353,11 +355,12 @@ pub(crate) fn install_profile(
         "v1 packages support --prefix and run; rebuild for native service units"
     );
     let e = v.engine;
-    let entries = engine_entries(&pkg, &v);
+    let mut entries = engine_entries(&pkg, &v);
     let sys = sysusers_path(e);
     let tmpfiles = tmpfiles_path(e);
     let receipt_path = receipt(e);
     let existing = destination(&root, &receipt_path)?;
+    let mut rules = shared_rules.unwrap_or_default();
     if existing.try_exists()? {
         let prev: Receipt = serde_json::from_slice(&fs::read(existing)?)?;
         ensure!(
@@ -365,6 +368,22 @@ pub(crate) fn install_profile(
             "another release is installed: {}",
             prev.release_id
         );
+        if e.id == "tap" {
+            rules = TapRules::recorded(&prev, e)?;
+            ensure!(shared_rules.is_none_or(|planned| planned == rules),
+                "Installed TAP rules in {} differ from the verified package. Restore the files recorded in the TAP receipt before retrying.", rules.dir());
+        }
+    }
+    if e.id == "tap" && rules == TapRules::Packaged {
+        for entry in &mut entries {
+            if let Some(name) = Path::new(&entry.dest)
+                .strip_prefix(TapRules::Standard.dir())
+                .ok()
+                .and_then(Path::to_str)
+            {
+                entry.dest = rules.file(name);
+            }
+        }
     }
     let config = config.map(fs::read).transpose()?;
     if let Some(data) = &config {
@@ -413,12 +432,12 @@ pub(crate) fn install_profile(
             )?;
         }
         for name in e.upstream_tmp {
-            if shared && *name == "sentra-redis" {
+            if shared_rules.is_some() && *name == "sentra-redis" {
                 continue;
             }
             let mut cmd = Command::new("/usr/bin/systemd-tmpfiles");
             cmd.arg("--create");
-            if shared && *name == "sentra-cartograph" {
+            if shared_rules.is_some() && *name == "sentra-cartograph" {
                 cmd.arg("--exclude-prefix=/etc/sentra/pgbackrest");
             }
             checked(cmd.arg(format!("/usr/lib/tmpfiles.d/{name}.conf")))?;

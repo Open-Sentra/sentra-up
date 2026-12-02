@@ -67,6 +67,7 @@ fn host_profile_renders_operator_and_network_into_separate_files() -> Result<()>
     }
     let mut p = Preview {
         settings: settings(),
+        tap_rule_directory: host::TapRules::Packaged,
         address: None,
         interfaces: vec![],
         docker: String::new(),
@@ -90,6 +91,14 @@ fn host_profile_renders_operator_and_network_into_separate_files() -> Result<()>
     assert!(!files.contains_key("/etc/sentra/sentra-manager.toml"));
     let tap = toml(&files["/etc/sentra-tap/sentra-tap.toml"])?;
     assert_eq!(tap["capture"]["interface"], "enp7s0");
+    assert_eq!(
+        tap["signatures"]["rules_files"][0],
+        "/opt/sentra-tap/rules/sentra-up/sentra.rules"
+    );
+    assert_eq!(
+        tap["signatures"]["rules_files"][1],
+        "/opt/sentra-tap/rules/sentra-up/local.rules"
+    );
     assert_eq!(tap["output"]["kafka"]["topic"], "sentra.features.v1");
     assert!(files["/etc/sentra/physics.env"].contains("REDIS_URL=redis://127.0.0.1:16479\n"));
     assert!(files["/etc/sentra-up/redis.conf"].contains("dir /var/lib/sentra-up-redis\n"));

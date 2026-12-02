@@ -163,8 +163,8 @@ pub(super) fn settings(
     t["identity"]["tenant_id"] = s.tenant.clone().into();
     t["runtime"]["state_dir"] = "/var/lib/sentra-tap".into();
     t["signatures"]["rules_files"] = vec![
-        "/opt/sentra-tap/rules/sentra.rules",
-        "/opt/sentra-tap/rules/local.rules",
+        p.tap_rule_directory.file("sentra.rules"),
+        p.tap_rule_directory.file("local.rules"),
     ]
     .into();
     t["output"]["kafka"]["brokers"] = broker.clone().into();

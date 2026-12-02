@@ -90,6 +90,7 @@ struct EngineReport {
 #[derive(Serialize)]
 struct Preview {
     settings: Settings,
+    tap_rule_directory: host::TapRules,
     address: Option<Ipv4Addr>,
     interfaces: Vec<String>,
     docker: String,
@@ -352,6 +353,7 @@ fn selection(cli: &Cli, o: &Options) -> Result<Preview> {
     dirs.sort();
     dirs.dedup();
     let mut engines = Vec::new();
+    let mut tap_rule_directory = host::TapRules::default();
     for e in catalog::ENGINES {
         let mut candidates = dirs
             .iter()
@@ -386,6 +388,12 @@ fn selection(cli: &Cli, o: &Options) -> Result<Preview> {
                     );
                     record_sha256 = Some(record_hash(p)?);
                     release = Some(v.id);
+                    if e.id == "tap" {
+                        match host::TapRules::discover(Path::new("/"), p, e) {
+                            Ok(layout) => tap_rule_directory = layout,
+                            Err(err) => blockers.push(format!("TAP rules: {err:#}")),
+                        }
+                    }
                     for rel in package::supplemental(e) {
                         if (e.id != "control-plane" || s.origin.is_some())
                             && !p.join(e.project).join(rel).is_file()
@@ -450,6 +458,7 @@ fn selection(cli: &Cli, o: &Options) -> Result<Preview> {
     let ports = ports(s.port_offset);
     Ok(Preview {
         settings: s,
+        tap_rule_directory,
         address,
         interfaces,
         distribution_redis: system_state("redis-server.service", "ActiveState"),
@@ -490,6 +499,10 @@ fn show(p: &Preview) {
         );
     }
     println!("Available capture interfaces: {}", p.interfaces.join(", "));
+    println!("TAP rule directory: {}", p.tap_rule_directory.dir());
+    if p.tap_rule_directory == host::TapRules::Packaged {
+        println!("  TAP will load the verified package rules from this directory. Existing rules in /opt/sentra-tap/rules stay in place.");
+    }
     println!(
         "Manager: {} | SOCB: {}",
         p.settings.origin.as_deref().unwrap_or("local Unix socket"),
@@ -530,6 +543,7 @@ fn digest(p: &Preview) -> Result<String> {
         "{:x}",
         Sha256::digest(serde_json::to_vec(&json!([
             p.settings,
+            p.tap_rule_directory,
             p.public_key_sha256,
             p.address,
             p.ports,

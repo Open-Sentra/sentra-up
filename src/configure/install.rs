@@ -462,6 +462,11 @@ pub(super) fn apply(cli: &Cli, p: &Preview) -> Result<()> {
         );
         pkgs.insert(e.id.clone(), path);
     }
+    ensure!(
+        host::TapRules::discover(root, &pkgs["tap"], catalog::engine("tap")?)?
+            == p.tap_rule_directory,
+        "The TAP rule directory changed. Review the plan again."
+    );
     let configs = render::settings(p, &pkgs, &acquire::source_dir(cli)?)?;
     if read_settings()?.is_none() {
         check_new_stack()?;
@@ -482,7 +487,7 @@ pub(super) fn apply(cli: &Cli, p: &Preview) -> Result<()> {
     };
     stdin_cmd(Command::new("/usr/bin/systemd-sysusers").arg("-"),b"u sentra-up-kafka - \"Sentra Kafka\"\nu sentra-up-redis - \"Sentra Redis\"\nu sentra-up-migrate - \"Sentra migration\"\n")?;
     for e in catalog::ENGINES {
-        host::install_profile(&pkgs[e.id], root, None, true)?;
+        host::install_profile(&pkgs[e.id], root, None, Some(p.tap_rule_directory))?;
     }
     let cart = id("sentra-cartograph", "-g")?;
     let migrate = id("sentra-up-migrate", "-g")?;

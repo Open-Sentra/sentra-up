@@ -199,6 +199,7 @@ On an unconfigured host, **start all** finds the default-route interface and IPv
 | Local Manager (default) | Maps your numeric user ID to an operator on the Manager Unix socket. Start a new login session to pick up the new `sentra-manager-cli` group. |
 | Web Manager | Uses your real HTTPS frontend origin for Manager and CORS, the HTTPS session-exchange URL, appliance ID and root-owned mode-0600 device-session file under `/run/secrets/sentra-manager/`. The suggested origin uses the detected host IP. The frontend and session authority must already be deployed. |
 | TAP interface | Captures with AF_PACKET on the selected interface. TAP and Physics share a tenant and the direct feature topic. |
+| Existing TAP rules | The preview shows the directory TAP will load. If pre-existing rule files differ from the selected package on a first installation, Sentra Up preserves those files and installs the complete verified set in `/opt/sentra-tap/rules/sentra-up/`. Existing installations continue to verify their recorded rule files. |
 | Infrastructure | Starts a single-host Kafka broker, read-only Kafka UI and PostgreSQL 16 with pgvector in Docker. A dedicated Sentra Redis service has its own account, directory and port. Kafka UI prints its loopback URL on completion. |
 | Existing packages | Older native packages can obtain missing templates from the recorded commit in the local engine checkout. If multiple packages match, select the intended directory. New source packages include the available first-boot files. |
 

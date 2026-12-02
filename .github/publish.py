@@ -119,8 +119,11 @@ For Remote SSH, open the SSH workspace and run the install command in its integr
     release = read_release()
     if {a["name"]: a["digest"] for a in release["assets"]} != expected:
         raise ValueError("GitHub asset digests differ from the tested build")
-    gh("api", "--method", "PATCH", f"repos/{repo}/releases/{release['id']}", "-F", "draft=false",
-       "-f", "make_latest=legacy")
+    # The controller reads /releases/latest. Promote the build at the tip of main;
+    # a delayed workflow for an older commit must preserve the current update.
+    head = git("ls-remote", "--exit-code", "origin", "refs/heads/main").split()[0]
+    gh("api", "--method", "PATCH", release_path, "-F", "draft=false",
+       "-f", "make_latest=" + ("true" if head == commit else "false"))
 
 
 if __name__ == "__main__":
