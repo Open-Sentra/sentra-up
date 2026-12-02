@@ -110,7 +110,9 @@ impl Jobs {
                     .arg("--output-root")
                     .arg(&paths.output);
             }
-            let prompts = if form.operation == "get" {
+            let prompts = if matches!(form.operation.as_str(), "get" | "configure")
+                || matches!(&cmd, crate::Cmd::Start { component } if component == "all")
+            {
                 let dir = tempfile::Builder::new()
                     .permissions(fs::Permissions::from_mode(0o700))
                     .tempdir()?;

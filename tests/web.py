@@ -143,7 +143,13 @@ def exercise(cli, lab, live):
         units = overview["services"]["units"]
         assert sum(row["primary"] for row in units) == 4
         assert {u["unit"] for u in units} >= {"sentra-up.socket", "sentra-redis.service"}
-        assert len(state["guides"]) == 17 and len(state["inventory"]) >= 4
+        assert len(state["inventory"]) >= 4
+        assert next(g["group"] for g in state["guides"] if g["id"] == "configure") == "Service"
+        panel.start("configure")
+        waiting = panel.wait(prompt=True)
+        assert "Capture interface" in waiting["prompt"]["text"] or "package" in waiting["prompt"]["text"]
+        panel.call("cancel", {"id": waiting["id"]}, 204)
+        panel.wait(expected="cancelled")
         assert next(g["group"] for g in state["guides"] if g["id"] == "get") == "Acquisition"
         assert all({"path", "record", "version", "commit"} <= set(p) for p in state["inventory"])
         listing = panel.call("browse", {"path": str(output / "releases")})

@@ -220,7 +220,7 @@ function fields() {
   ].includes(op);
   $("engine-row").hidden = !useEngine;
   $("engine").disabled = !useEngine;
-  if (!useEngine && op !== "setup")
+  if (!useEngine && !["setup", "configure"].includes(op))
     field("package", "Package directory", {
       list: "package-options",
       value: p[0] || "",
@@ -307,7 +307,7 @@ function renderJob() {
     const binary = q.text.includes("[y/N]");
     $("yes-no").hidden = !binary;
     $("free-answer").hidden = binary;
-    $("answer-browse").hidden = !q.text.includes("configuration file");
+    $("answer-browse").hidden = !(/configuration file|public key path|device session file|prepared .* package/i).test(q.text);
   } else promptKey = "";
   const result = $("result");
   result.replaceChildren();
@@ -439,7 +439,7 @@ $("operation").onsubmit = handle(async (e) => {
     await Promise.all([refreshJob(), refreshPage()]);
   };
   if (
-    ["install", "install-policy", "setup", "stop", "start", "enable", "disable", "run"].includes(
+    !(body.operation === "start" && body.engine === "all") && ["install", "install-policy", "setup", "stop", "start", "enable", "disable", "run"].includes(
       body.operation,
     )
   ) {

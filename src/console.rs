@@ -74,6 +74,7 @@ pub(crate) fn native_command(admin: bool, graphical: bool) -> Result<Command> {
 }
 pub(crate) fn elevated(cmd: &Cmd) -> bool {
     let root = match cmd {
+        Cmd::Start { component } if component == "all" => return false,
         Cmd::Start { .. }
         | Cmd::Stop { .. }
         | Cmd::Status { .. }

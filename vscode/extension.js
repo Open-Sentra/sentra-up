@@ -197,6 +197,11 @@ function activate(context) {
   }));
   register('refresh', refresh);
   register('guide', () => vscode.env.openExternal(vscode.Uri.parse(guide)));
+  register('configure', async () => {
+    requireHost();
+    const root = roots.length === 1 ? roots[0].root : await pick(roots.map(g => ({ label: g.root, value: g.root })), 'Select the source workspace');
+    if (root) { try { await adminTask(root, ['configure', 'start'], 'Prepare and Start All'); } finally { await refresh(); } }
+  });
   register('console', async () => {
     const t = await target(undefined, 'engine');
     if (t) vscode.window.createTerminal({ name: 'Sentra Up', shellPath: controller(), shellArgs: argumentsFor(t.root, ['console']), cwd: t.root }).show();

@@ -184,7 +184,34 @@ Once the readiness check succeeds, run `sudo sentra-up enable control-plane` if 
 
 ## Manage all four engines
 
-Prepare a package and site configuration for each engine. `sentra-up plan ENGINE` lists the expected target paths. The following engine IDs work in both the console and CLI.
+From the directory containing your checkouts, prepare one native package per engine. If you already built all four, the controller can use those packages directly. Run the preview as your normal account.
+
+```bash
+sentra-up configure plan
+sentra-up configure plan --json
+sentra-up start all
+```
+
+On an unconfigured host, **start all** finds the default-route interface and IPv4 address, checks the native packages and shows the proposed ports. Select the capture NIC, tenant and Manager access method. Supply a SOCB public key document, or type `generate` to create a local Ed25519 bundle-signing key. Review the plan before authorizing installation. In the web panel choose **Operations → Prepare and Start All**. VS Code provides the same command in the Sentra Up engine view.
+
+| First-boot choice | Effect |
+| --- | --- |
+| Local Manager (default) | Maps your numeric user ID to an operator on the Manager Unix socket. Start a new login session to pick up the new `sentra-manager-cli` group. |
+| Web Manager | Uses your real HTTPS frontend origin for Manager and CORS, the HTTPS session-exchange URL, appliance ID and root-owned mode-0600 device-session file under `/run/secrets/sentra-manager/`. The suggested origin uses the detected host IP. The frontend and session authority must already be deployed. |
+| TAP interface | Captures with AF_PACKET on the selected interface. TAP and Physics share a tenant and the direct feature topic. |
+| Infrastructure | Starts a single-host Kafka broker, read-only Kafka UI and PostgreSQL 16 with pgvector in Docker. A dedicated Sentra Redis service has its own account, directory and port. Kafka UI prints its loopback URL on completion. |
+| Existing packages | Older native packages can obtain missing templates from the recorded commit in the local engine checkout. If multiple packages match, select the intended directory. New source packages include the available first-boot files. |
+
+The host needs systemd, Docker Engine with Docker Compose v2, nftables, iproute2, curl, redis-server and redis-cli. Physics requires at least 10 GiB and 15% free on its data filesystem. The first run needs access to the pinned Docker images or a populated local image cache. On a fresh host, default loopback ports are 19092 (engine Kafka), 19093 (authenticated Kafka), 19094 (KRaft controller), 15432 (PostgreSQL), 16379 (Sentra Redis) and 8080 (Kafka UI). The preview selects another set if needed. Sentra Up records the selection across restarts.
+
+Use `configure apply` to provision infrastructure and configuration without starting the engines. Use `configure start` to provision and check all four engines. Each accepts `--package PATH` multiple times, `--interface`, `--tenant` and `--uid`. Automation can supply complete choices and explicitly approve them. This example selects an existing public key.
+
+```bash
+sentra-up configure start --interface enp1s0 --tenant site-a \
+  --socb-public-key /srv/site-keys/context-signer.json --yes
+```
+
+The managed profile lives in `/etc/sentra-up/shared-host.json`. Repeating the same configuration reuses credentials, key material and data. A differing configuration file reports a conflict. The generated private signing key is stored at `/var/lib/sentra-up/shared-host/socb-signing-key.pk8` with mode 0600. Back it up with the installation's secrets. To inspect infrastructure, use `systemctl status sentra-up-infra.service` and `sudo docker compose -f /etc/sentra-up/compose.yaml ps`.
 
 | Engine | systemd unit | Required before startup |
 | --- | --- | --- |
@@ -193,7 +220,7 @@ Prepare a package and site configuration for each engine. `sentra-up plan ENGINE
 | `tap` | `sentra-tap.service` | Capture interface and Kafka output in `/etc/sentra-tap/sentra-tap.toml`. Supply the selected profile’s trust keys, site evidence and loopback policy. |
 | `cartograph` | `sentra-cartograph.target` | `/etc/sentra/cartograph.toml`, PostgreSQL/pgvector, database schema, connection files for three roles, SOCB public keys and reachable Kafka topics. |
 
-TAP and Physics on the same host require the loopback policy from the Control Plane package. On a clean host, provision the required system accounts and run `sudo sentra-up install-policy "$manager"` before starting the protected services. Follow the maintenance procedure when migrating a running installation. Without a separate Agent, configure TAP and Physics to use the same tenant, Kafka cluster and `sentra.features.v1` topic. [Engine requirements and Kafka configuration](docs/ARCHITECTURE.md#kafka-configuration)
+For a manually provisioned appliance, TAP and Physics use the loopback policy from the Control Plane package. On a clean appliance host, provision the required system accounts and run `sudo sentra-up install-policy "$manager"` before starting the protected services. Follow the maintenance procedure when migrating a running installation. Without a separate Agent, configure TAP and Physics to use the same tenant, Kafka cluster and `sentra.features.v1` topic. [Engine requirements and Kafka configuration](docs/ARCHITECTURE.md#kafka-configuration)
 
 ![Startup order is Manager, Physics, TAP and Cartograph. Physics depends on its Redis unit. The Cartograph target includes serve, ingest and worker services.](docs/images/service-order.svg)
 
@@ -220,6 +247,7 @@ In `status all`, check the Cartograph target and all three services. With the de
 | Build stops with `dirty checkout` | Run `git status --short` in the engine repository. Select a clean commit or use a separate clean checkout. |
 | A service command cannot connect to the management socket | Run `systemctl status sentra-up.socket sentra-up.service`. The socket at `/run/sentra-up.sock` requires root access. Use `sudo` for the service command. |
 | `install` reports that another version is installed | Compare `/var/lib/sentra-up/<engine>.json` with the selected package. To upgrade the management tool itself, use the new binary to run `sudo ./target/release/sentra-up setup --upgrade`. |
+| Cartograph ingest waits for Kafka offsets | Inspect `curl -s http://127.0.0.1:9465/ready` and `journalctl -u sentra-cartograph-ingest.service -b`. If an older build reports recurring `metadata_error` or `watermark_error` on an idle broker, select a Cartograph package built with the independent Kafka progress client (Cartograph commit `e3ec6c8` or a descendant). An empty topic can report `uninitialized_offset` with `ready: true`. |
 | A service will not start or its readiness check fails | Get the unit name from `status`. For example, `journalctl -u sentra-manager-api.service -b -n 50` shows recent Manager logs from this boot. Check the engine configuration and dependencies. |
 | A privileged web operation stops | Expand the operation output on **Operations**. If graphical approval is unavailable, run the operation from an authorized terminal. |
 

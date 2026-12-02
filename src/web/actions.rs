@@ -47,6 +47,7 @@ impl Form {
                 );
                 args.push(self.package.clone());
             }
+            "configure" => args.push("start".into()),
             "setup" => (),
             _ => bail!("Unknown operation."),
         }

@@ -306,18 +306,31 @@ impl Github {
         fs::set_permissions(&dest, fs::Permissions::from_mode(0o755))?;
         let binary_sha256 = package::hash(&dest)?;
         let mut artifacts = BTreeMap::from([(binary, binary_sha256.clone())]);
-        for item in catalog::package_assets(e) {
-            let path = format!("{}/{}", e.project, item.src);
+        for rel in catalog::package_assets(e)
+            .map(|a| a.src)
+            .chain(package::supplemental(e).iter().copied())
+        {
+            let path = format!("{}/{rel}", e.project);
             let dest = dir.join(&path);
             fs::create_dir_all(dest.parent().unwrap())?;
             let mut destination = File::create_new(&dest)?;
             let mut transfer = Transfer::new(&mut destination, None);
-            self.request(
-                &format!("{repo}/contents/{}?ref={}", item.src, commit.sha),
+            let result = self.request(
+                &format!("{repo}/contents/{}?ref={}", rel, commit.sha),
                 "application/vnd.github.raw+json",
                 &mut transfer,
                 64 << 20,
-            )?;
+            );
+            if let Err(err) = result {
+                if !package::supplemental(e).contains(&rel) {
+                    return Err(err);
+                }
+                // Older tags may lack the shared-host support files. Keep the
+                // base package usable and never record an incomplete download.
+                fs::remove_file(&dest)?;
+                eprintln!("Optional shared-host input unavailable: {rel}");
+                continue;
+            }
             transfer.finish();
             artifacts.insert(path, package::hash(&dest)?);
         }
@@ -385,7 +398,7 @@ pub fn verify_import(
             && r.artifacts.get(&binary) == Some(&r.binary_sha256),
         "invalid release provenance"
     );
-    let paths = package::paths(e);
+    let paths = package::inventory_paths(e, files);
     ensure!(
         files.len() == paths.len() + 1 && r.artifacts.len() == paths.len(),
         "invalid release inventory"

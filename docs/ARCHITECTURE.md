@@ -27,6 +27,14 @@ Run `setup` and `install` as root on a live host or as a normal user with an emp
 
 Use `--root` to inspect a staged installation inventory. A live installation also runs systemd-sysusers, systemd-tmpfiles and daemon-reload. Use `--prefix` for a portable copy. Rebuild older community-v1 binary packages from source to include service files.
 
+## Shared-host first boot
+
+`configure plan` discovers the host route, service states, required paths and verified packages. The interactive client resolves choices and passes a digest of the reviewed settings, package records and public trust key to the installed privileged controller. It reconstructs the plan, locks provisioning and verifies each package snapshot before installing. For older builds, a missing allowlisted template is read from the recorded Git commit under the operator account. Rendered site files are separate from package receipts.
+
+The `sentra-up-shared` Compose project persists PostgreSQL in its own volume and Kafka in `/var/lib/sentra-up-kafka`. The local broker uses one replica per topic and preserves the manifest's partition counts, cleanup policies, retention and message limits. TAP and Physics use the UID-restricted engine listener. Cartograph and Kafka UI authenticate separately. The controller runs Cartograph's schema migrations with its dedicated migration account, provisions four restricted runtime database roles and applies the versioned grants. Engine services depend on the Compose service through systemd drop-ins.
+
+The shared nftables table protects the selected engine ports. Its systemd monitor checks the table for drift. The dedicated Redis directory is `/var/lib/sentra-up-redis`. Standard appliance installs retain their existing loopback policy and Redis conflict checks. [First-boot commands and profiles](../README.md#manage-all-four-engines)
+
 ## Service control
 
 `sentra-up.socket` opens the root-owned, mode-0600 socket at `/run/sentra-up.sock`. systemd passes it to `sentra-up.service`. Clients send the action and engine name. The service passes cataloged unit names and fixed argument lists to the system systemd manager. Source builds run under the operator’s account. Use `journalctl -u sentra-up.service` for controller logs and `journalctl -u <unit>` for engine startup failures.

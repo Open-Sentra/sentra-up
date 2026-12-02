@@ -31,6 +31,9 @@ TOML
       echo "$asset" > "$repo/$asset"
     fi
   done < <(jq -r '.package_assets[].src' <<<"$row")
+  if [[ $component == tap ]]; then
+    printf '[capture]\ninterface = "fixture"\n' > "$repo/config/sentra-tap.local-afpacket.toml"
+  fi
   if [[ $component == control-plane ]]; then
     cat > "$repo/src/main.rs" <<'RS'
 fn main() {
@@ -108,6 +111,7 @@ if [[ ${2:-} == --disposable-systemd ]]; then
   if systemctl is-active --quiet sentra-manager-api.service; then exit 1; fi
 fi
 tap=$(find "$lab/output/releases" -mindepth 1 -maxdepth 1 -type d -name 'tap-*')
+test -f "$tap/sentra-tap/config/sentra-tap.local-afpacket.toml"
 # Previously produced v1 releases remain usable from a portable prefix.
 commit=$(jq -r '.sources[0].commit' "$tap/build-record.json")
 legacy="$lab/tap-0-1-0-${commit:0:12}"

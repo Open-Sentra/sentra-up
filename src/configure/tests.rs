@@ -1,0 +1,137 @@
+use super::*;
+
+fn settings() -> Settings {
+    Settings {
+        interface: "enp7s0".into(),
+        tenant: "plant-a".into(),
+        uid: 1234,
+        port_offset: 100,
+        origin: None,
+        exchange_url: None,
+        appliance_id: None,
+        device_session_file: None,
+        socb_public_key: None,
+        generate_socb_key: true,
+    }
+}
+
+#[test]
+fn host_profile_renders_operator_and_network_into_separate_files() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = |id: &str, file: &str, body: &str| -> Result<()> {
+        let path = dir
+            .path()
+            .join(id)
+            .join(catalog::engine(id)?.project)
+            .join(file);
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path, body)?;
+        Ok(())
+    };
+    store(
+        "control-plane",
+        "config/templates/sentra-manager.local-cli.toml",
+        "[[auth.local_cli_principals]]\nuid='REPLACE'\ntenant_id='old'\nrole='operator'",
+    )?;
+    store("control-plane","config/sentra-manager.toml","[auth]\npublic_origin='https://192.168.1.105:3001'\n[security.cors]\nallowed_origins=['https://192.168.1.105:3001']")?;
+    store(
+        "tap",
+        "config/sentra-tap.local-afpacket.toml",
+        "[capture]\ninterface='old'\nbackend='af_packet'",
+    )?;
+    store(
+        "physics",
+        "deploy/systemd/physics.env.example",
+        "TENANT_ID=\nREDIS_URL=redis://127.0.0.1:6379\n",
+    )?;
+    store(
+        "physics",
+        "deploy/systemd/sentra-redis.conf",
+        "bind 127.0.0.1 -::1\nport 6379\ndir /data/sentra-redis\nappendonly yes\n",
+    )?;
+    store(
+        "cartograph",
+        "config/cartograph.production.toml",
+        "[context]\nprojection_scopes=[{tenant_id='old',namespace='live'}]\n",
+    )?;
+    for f in package::supplemental(catalog::engine("cartograph")?) {
+        store(
+            "cartograph",
+            f,
+            if f.ends_with(".sql") {
+                "-- fixture"
+            } else {
+                "[[topics]]\nname='sentra.features.v1'\npartitions=12\ncleanup_policy='delete'\nretention_ms=604800000\nmax_message_bytes=8388608"
+            },
+        )?;
+    }
+    let mut p = Preview {
+        settings: settings(),
+        address: None,
+        interfaces: vec![],
+        docker: String::new(),
+        ports: ports(100),
+        engines: vec![],
+        distribution_redis: "active".into(),
+        public_key_sha256: None,
+        blockers: vec![],
+        required_inputs: vec![],
+        steps: vec![],
+    };
+    let packages = catalog::ENGINES
+        .iter()
+        .map(|e| (e.id.to_owned(), dir.path().join(e.id)))
+        .collect();
+    let files = render::settings(&p, &packages, dir.path())?;
+    let toml = |s: &String| toml::from_str::<Value>(s);
+    let m = toml(&files["/etc/sentra/manager-local-cli.toml"])?;
+    assert_eq!(m["auth"]["local_cli_principals"][0]["uid"], 1234);
+    assert_eq!(m["auth"]["local_cli_principals"][0]["tenant_id"], "plant-a");
+    assert!(!files.contains_key("/etc/sentra/sentra-manager.toml"));
+    let tap = toml(&files["/etc/sentra-tap/sentra-tap.toml"])?;
+    assert_eq!(tap["capture"]["interface"], "enp7s0");
+    assert_eq!(tap["output"]["kafka"]["topic"], "sentra.features.v1");
+    assert!(files["/etc/sentra/physics.env"].contains("REDIS_URL=redis://127.0.0.1:16479\n"));
+    assert!(files["/etc/sentra-up/redis.conf"].contains("dir /var/lib/sentra-up-redis\n"));
+    assert!(
+        files["/etc/sentra-up/topics"].contains("sentra.features.v1 12 delete 604800000 8388608\n")
+    );
+    p.settings.origin = Some("https://console.example.org".into());
+    p.settings.exchange_url = Some("https://auth.example.org/exchange".into());
+    p.settings.appliance_id = Some("site-1".into());
+    let files = render::settings(&p, &packages, dir.path())?;
+    let m = toml(&files["/etc/sentra/sentra-manager.toml"])?;
+    assert_eq!(m["auth"]["public_origin"], "https://console.example.org");
+    assert_eq!(
+        m["security"]["cors"]["allowed_origins"][0],
+        "https://console.example.org"
+    );
+    assert_eq!(m["auth"]["allow_insecure_private_http"], false);
+    Ok(())
+}
+
+#[test]
+fn web_mode_requires_explicit_secure_settings() {
+    let mut s = settings();
+    assert!(render::check_web(&s).is_ok());
+    s.exchange_url = Some("https://issuer.example/exchange".into());
+    assert!(render::check_web(&s).is_err());
+    s.appliance_id = Some("device1".into());
+    for origin in [
+        "http://localhost:3001",
+        "https://name:secret@host",
+        "https://example.org/ui",
+    ] {
+        s.origin = Some(origin.into());
+        assert!(render::check_web(&s).is_err());
+    }
+    s.origin = Some("https://console.example.org".into());
+    for path in [
+        "/tmp/session",
+        "/run/secrets/sentra-manager/../secret",
+        "/run/secrets/sentra-manager/session\nExecStart=/bad",
+    ] {
+        s.device_session_file = Some(path.into());
+        assert!(render::check_web(&s).is_err());
+    }
+}

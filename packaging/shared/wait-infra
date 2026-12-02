@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+compose() { /usr/bin/docker --host unix:///var/run/docker.sock compose -f /etc/sentra-up/compose.yaml "$@"; }
+for attempt in $(seq 1 45); do
+    if compose exec -T --user postgres postgres pg_isready -U postgres -d cartograph >/dev/null 2>&1 &&
+       compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:@AUTH@ \
+           --command-config /etc/sentra-admin.properties --list >/dev/null 2>&1; then
+        exit 0
+    fi
+    sleep 2
+done
+echo "PostgreSQL or Kafka did not become ready. Inspect the sentra-up-shared Compose logs." >&2
+exit 1

@@ -2,6 +2,7 @@ mod acquire;
 mod activity;
 mod archive;
 mod catalog;
+mod configure;
 mod console;
 mod export;
 mod github;
@@ -41,6 +42,8 @@ struct Cli {
 #[derive(Subcommand, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum Cmd {
+    /// Plan or apply a shared-host engine installation
+    Configure(configure::Options),
     /// Check for or install a newer official Sentra Up release
     Update {
         #[arg(value_enum, default_value = "check")]
@@ -223,7 +226,10 @@ impl Cmd {
     fn tracked(&self) -> bool {
         !matches!(
             self,
-            Self::Console
+            Self::Configure(configure::Options {
+                action: configure::Action::Plan,
+                ..
+            }) | Self::Console
                 | Self::WebWorker
                 | Self::Serve
                 | Self::Update { .. }
@@ -305,6 +311,7 @@ fn execute(cli: &Cli) -> Result<()> {
         } => {
             update::run(*action, expected_version.as_deref())?;
         }
+        Cmd::Configure(options) => configure::run(cli, options)?,
         Cmd::Vscode { action } => vscode::run(*action)?,
         Cmd::Prepare {
             component,
@@ -486,6 +493,7 @@ fn execute(cli: &Cli) -> Result<()> {
         Cmd::Setup { root, upgrade } => host::setup(root, *upgrade)?,
         Cmd::Serve => service::serve()?,
         Cmd::WebWorker => web::worker(cli)?,
+        Cmd::Start { component } if component == "all" => configure::start(cli)?,
         Cmd::Start { component } => service::client("start", component)?,
         Cmd::Stop { component } => service::client("stop", component)?,
         Cmd::Status { component } => service::client("status", component)?,

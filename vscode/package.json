@@ -23,6 +23,7 @@
       { "id": "sentraUp.operations", "name": "Recent Operations", "when": "sentraUp.workspace" }
     ] },
     "commands": [
+      { "command": "sentraUp.configure", "title": "Prepare and Start All", "category": "Sentra Up", "icon": "$(play-circle)" },
       { "command": "sentraUp.refresh", "title": "Refresh", "category": "Sentra Up", "icon": "$(refresh)" },
       { "command": "sentraUp.console", "title": "Open Sentra Up Console", "category": "Sentra Up", "icon": "$(terminal)" },
       { "command": "sentraUp.prepare", "title": "Prepare Engine", "category": "Sentra Up" },
@@ -36,6 +37,7 @@
     ],
     "menus": {
       "commandPalette": [
+        { "command": "sentraUp.configure", "when": "sentraUp.workspace && sentraUp.ready" },
         {
           "command": "sentraUp.refresh",
           "when": "sentraUp.workspace"
@@ -78,6 +80,7 @@
         }
       ],
       "view/title": [
+        { "command": "sentraUp.configure", "when": "view == sentraUp.engines && sentraUp.ready", "group": "navigation" },
         { "command": "sentraUp.refresh", "when": "view == sentraUp.engines", "group": "navigation" },
         { "command": "sentraUp.console", "when": "view == sentraUp.engines && sentraUp.ready", "group": "navigation" }
       ],

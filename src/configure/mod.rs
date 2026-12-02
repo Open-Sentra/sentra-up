@@ -1,0 +1,763 @@
+//! Shared-host first boot. Discovery and prompts run as the operator. Only the
+//! installed controller writes system files, after reconstructing the approved plan.
+mod install;
+mod render;
+use crate::{acquire, catalog, console, host, package, service, Cli};
+use anyhow::{ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    net::{Ipv4Addr, TcpListener},
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+pub const SETTINGS: &str = "/etc/sentra-up/shared-host.json";
+const COMPLETE: &str = "/etc/sentra-up/shared-host.ready";
+const STATE: &str = "/var/lib/sentra-up/shared-host";
+const COMPOSE: &str = "/etc/sentra-up/compose.yaml";
+
+#[derive(Clone, Copy, Debug, Default, clap::ValueEnum, Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Action {
+    #[default]
+    Plan,
+    Apply,
+    Start,
+}
+#[derive(Clone, Default, clap::Args, Serialize)]
+pub struct Options {
+    #[arg(value_enum, default_value = "plan")]
+    pub action: Action,
+    #[arg(long)]
+    pub json: bool,
+    #[arg(long)]
+    pub interface: Option<String>,
+    #[arg(long)]
+    pub tenant: Option<String>,
+    #[arg(long)]
+    pub uid: Option<u32>,
+    /// Select an exact prepared package (repeat for multiple engines)
+    #[arg(long = "package")]
+    pub packages: Vec<PathBuf>,
+    #[arg(long, conflicts_with = "generate_socb_key")]
+    pub socb_public_key: Option<PathBuf>,
+    #[arg(long)]
+    pub generate_socb_key: bool,
+    /// Enable the web Manager profile using a real HTTPS origin
+    #[arg(long)]
+    pub origin: Option<String>,
+    #[arg(long)]
+    pub exchange_url: Option<String>,
+    #[arg(long)]
+    pub appliance_id: Option<String>,
+    #[arg(long)]
+    pub device_session_file: Option<PathBuf>,
+    /// Approve a noninteractive installation using the supplied choices
+    #[arg(long)]
+    pub yes: bool,
+    #[arg(long, hide = true)]
+    pub approved: Option<String>,
+}
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+struct Settings {
+    interface: String,
+    tenant: String,
+    uid: u32,
+    port_offset: u16,
+    origin: Option<String>,
+    exchange_url: Option<String>,
+    appliance_id: Option<String>,
+    device_session_file: Option<PathBuf>,
+    socb_public_key: Option<PathBuf>,
+    generate_socb_key: bool,
+}
+#[derive(Serialize)]
+struct EngineReport {
+    id: String,
+    package: Option<PathBuf>,
+    release: Option<String>,
+    record_sha256: Option<String>,
+    candidates: Vec<PathBuf>,
+    service: String,
+    config: String,
+    configured: bool,
+    missing: Vec<String>,
+}
+#[derive(Serialize)]
+struct Preview {
+    settings: Settings,
+    address: Option<Ipv4Addr>,
+    interfaces: Vec<String>,
+    docker: String,
+    distribution_redis: String,
+    public_key_sha256: Option<String>,
+    ports: BTreeMap<&'static str, u16>,
+    engines: Vec<EngineReport>,
+    blockers: Vec<String>,
+    required_inputs: Vec<String>,
+    steps: Vec<&'static str>,
+}
+pub(super) fn output(cmd: &mut Command) -> Result<String> {
+    let res = cmd
+        .output()
+        .with_context(|| format!("Could not run {:?}", cmd.get_program()))?;
+    ensure!(
+        res.status.success(),
+        "{:?} failed: {}",
+        cmd.get_program(),
+        String::from_utf8_lossy(&res.stderr).trim()
+    );
+    Ok(String::from_utf8(res.stdout)?.trim().to_owned())
+}
+fn system_state(unit: &str, property: &str) -> String {
+    output(crate::systemctl().args(["show", "--value", "-p", property, unit])).unwrap_or_default()
+}
+fn input(text: &str, default: &str) -> Result<String> {
+    let a = acquire::ask(&format!("{text} [{default}]:"))?.context("Configuration cancelled.")?;
+    Ok(if a.is_empty() { default.to_owned() } else { a })
+}
+fn read_settings() -> Result<Option<Settings>> {
+    match fs::read(host::destination(Path::new("/"), SETTINGS)?) {
+        Ok(b) => Ok(Some(serde_json::from_slice(&b)?)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+fn ident(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+        && s != "."
+        && s != ".."
+        && !s.starts_with('-')
+}
+fn network() -> Result<(Vec<String>, String, Option<Ipv4Addr>)> {
+    let read = |args: &[&str]| -> Result<Vec<Value>> {
+        Ok(serde_json::from_str(&output(
+            Command::new("/usr/sbin/ip").args(args),
+        )?)?)
+    };
+    let links = read(&["-j", "-4", "address", "show"])?;
+    let routes = read(&["-j", "-4", "route", "show", "default"])?;
+    let route = routes
+        .iter()
+        .min_by_key(|r| r["metric"].as_u64().unwrap_or(0));
+    let nic = route
+        .and_then(|r| r["dev"].as_str())
+        .unwrap_or("")
+        .to_string();
+    let ip = route
+        .and_then(|r| r["prefsrc"].as_str())
+        .and_then(|s| s.parse().ok())
+        .or_else(|| {
+            links
+                .iter()
+                .find(|l| l["ifname"] == nic)
+                .and_then(|l| l["addr_info"].as_array())
+                .and_then(|a| a.iter().find(|v| v["scope"] == "global"))
+                .and_then(|v| v["local"].as_str())
+                .and_then(|s| s.parse().ok())
+        });
+    // Include mirror interfaces without an IPv4 address.
+    let available = fs::read_dir("/sys/class/net")?
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|s| s != "lo")
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    Ok((available, nic, ip))
+}
+fn ports(offset: u16) -> BTreeMap<&'static str, u16> {
+    [
+        ("broker", 19092),
+        ("authenticated_broker", 19093),
+        ("controller", 19094),
+        ("redis", 16379),
+        ("postgres", 15432),
+        ("kafka_ui", 8080),
+    ]
+    .map(|(k, v)| (k, v + offset))
+    .into()
+}
+fn selection(cli: &Cli, o: &Options) -> Result<Preview> {
+    let old = read_settings()?;
+    let (interfaces, nic, address) = network()?;
+    let uid = o
+        .uid
+        .or_else(|| old.as_ref().map(|s| s.uid))
+        .unwrap_or_else(|| {
+            std::env::var("SUDO_UID")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(unsafe { libc::getuid() })
+        });
+    let offset = match &old {
+        Some(o) => {
+            ensure!(
+                o.port_offset <= 9900 && o.port_offset % 100 == 0,
+                "Invalid recorded port offset"
+            );
+            o.port_offset
+        }
+        None => (0..100)
+            .map(|n| n * 100)
+            .find(|o| {
+                ports(*o)
+                    .values()
+                    .all(|p| TcpListener::bind((Ipv4Addr::LOCALHOST, *p)).is_ok())
+            })
+            .context("No free shared-host port set")?,
+    };
+    let fresh = old.is_none();
+    let mut s = old.clone().unwrap_or(Settings {
+        interface: nic,
+        tenant: "default".into(),
+        uid,
+        port_offset: offset,
+        origin: None,
+        exchange_url: None,
+        appliance_id: None,
+        device_session_file: None,
+        socb_public_key: None,
+        generate_socb_key: false,
+    });
+    s.uid = uid;
+    macro_rules! opt {
+        ($field:ident) => {
+            if o.$field.is_some() {
+                s.$field = o.$field.clone();
+            }
+        };
+    }
+    if let Some(i) = &o.interface {
+        s.interface = i.clone();
+    }
+    if let Some(t) = &o.tenant {
+        s.tenant = t.clone();
+    }
+    opt!(origin);
+    opt!(exchange_url);
+    opt!(appliance_id);
+    opt!(device_session_file);
+    if o.generate_socb_key {
+        s.generate_socb_key = true;
+        s.socb_public_key = None;
+    }
+    if o.socb_public_key.is_some() {
+        s.socb_public_key = o.socb_public_key.clone();
+        s.generate_socb_key = false;
+    }
+    let mut blockers = Vec::new();
+    let mut required_inputs = Vec::new();
+    if old.as_ref().is_some_and(|installed| installed != &s) {
+        blockers.push("A different shared-host profile is already recorded. Use the recorded settings to resume.".into());
+    }
+    let data_path = Path::new("/data/sentra")
+        .ancestors()
+        .find(|p| p.is_dir())
+        .unwrap_or(Path::new("/"));
+    let disk = rustix::fs::statvfs(data_path)?;
+    if disk.f_bavail.saturating_mul(disk.f_frsize) < 10 * 1024u64.pow(3)
+        || disk.f_bavail.saturating_mul(100) < disk.f_blocks.saturating_mul(15)
+    {
+        blockers.push(format!(
+            "Physics requires 10 GiB and 15% free on the {} filesystem",
+            data_path.display()
+        ));
+    }
+    if fresh {
+        let mut fixed = vec![9051, 9090, 8082, 8083, 9091, 9464, 9465, 9466];
+        if s.origin.is_some() {
+            fixed.push(8090);
+        }
+        for port in fixed {
+            if TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err() {
+                blockers.push(format!(
+                    "An existing listener occupies engine port 127.0.0.1:{port}"
+                ));
+            }
+        }
+        if !system_state("sentra-loopback-policy.service", "FragmentPath").is_empty() {
+            blockers.push("A configured appliance loopback policy already exists.".into());
+        }
+    }
+    let public_key_sha256 = match install::imported_key(&s) {
+        Ok(k) => k.map(|bytes| format!("{:x}", Sha256::digest(bytes))),
+        Err(e) => {
+            blockers.push(e.to_string());
+            None
+        }
+    };
+    if !interfaces.contains(&s.interface) || !ident(&s.interface) {
+        blockers.push("Select an existing capture interface.".into());
+    }
+    if !ident(&s.tenant) {
+        blockers.push(
+            "Select a tenant identifier using letters, digits, dots, hyphens or underscores."
+                .into(),
+        );
+    }
+    if uid == 0 || output(Command::new("/usr/bin/id").args(["-nu", &uid.to_string()])).is_err() {
+        blockers.push("Select the numeric UID of a non-root local operator.".into());
+    }
+    if let Some(k) = &s.socb_public_key {
+        if !k.is_absolute() || !k.is_file() {
+            blockers.push("Select an existing absolute SOCB public key document path.".into());
+        }
+    }
+    if s.socb_public_key.is_none() && !s.generate_socb_key {
+        required_inputs.push(
+            "Select an existing SOCB public key or explicitly generate a local signing key.".into(),
+        );
+    }
+    if let Err(e) = render::check_web(&s) {
+        blockers.push(e.to_string());
+    }
+    let source = acquire::source_dir(cli)?;
+    let out = cli
+        .output_root
+        .clone()
+        .unwrap_or_else(|| source.join("sentra-up-output"));
+    let mut dirs = fs::read_dir(out.join("releases"))
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .collect::<Vec<_>>();
+    let mut selected = Vec::new();
+    for path in &o.packages {
+        match path.canonicalize() {
+            Ok(path)
+                if path.is_dir()
+                    && (path.join("build-record.json").is_file()
+                        || path.join("release-record.json").is_file()) =>
+            {
+                selected.push(path)
+            }
+            _ => blockers.push(format!(
+                "Expected a native package directory: {}",
+                path.display()
+            )),
+        }
+    }
+    dirs = dirs
+        .into_iter()
+        .filter_map(|p| p.canonicalize().ok())
+        .collect();
+    dirs.extend(selected.iter().cloned());
+    dirs.sort();
+    dirs.dedup();
+    let mut engines = Vec::new();
+    for e in catalog::ENGINES {
+        let mut candidates = dirs
+            .iter()
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(&format!("{}-", e.id)))
+                    && (p.join("build-record.json").is_file()
+                        || p.join("release-record.json").is_file())
+            })
+            .collect::<Vec<_>>();
+        if candidates.iter().any(|p| selected.contains(p)) {
+            candidates.retain(|p| selected.contains(p));
+        }
+        if candidates.len() != 1 {
+            blockers.push(format!(
+                "{}: {} matching native packages. Select one with --package PATH.",
+                e.id,
+                candidates.len()
+            ));
+        }
+        let pkg = candidates.first().and_then(|p| p.canonicalize().ok());
+        let mut release = None;
+        let mut record_sha256 = None;
+        if let Some(p) = &pkg {
+            match package::verify(p) {
+                Ok(v) => {
+                    ensure!(
+                        v.engine.id == e.id && !v.legacy,
+                        "Invalid native package for {}",
+                        e.id
+                    );
+                    record_sha256 = Some(record_hash(p)?);
+                    release = Some(v.id);
+                    for rel in package::supplemental(e) {
+                        if (e.id != "control-plane" || s.origin.is_some())
+                            && !p.join(e.project).join(rel).is_file()
+                        {
+                            if let Err(err) = render::source_file(p, &source, e, rel, uid) {
+                                blockers.push(format!("{}: {err:#}", e.id));
+                                break;
+                            }
+                        }
+                    }
+                }
+                Err(err) => blockers.push(format!("{}: {err:#}", e.id)),
+            }
+        }
+        let load = system_state(e.unit, "LoadState");
+        let missing = e
+            .prerequisites
+            .iter()
+            .filter(|f| !Path::new(f).is_file())
+            .map(|p| p.to_string())
+            .collect();
+        engines.push(EngineReport {
+            id: e.id.into(),
+            package: pkg,
+            record_sha256,
+            candidates: candidates.into_iter().cloned().collect(),
+            release,
+            service: if load == "loaded" {
+                system_state(e.unit, "ActiveState")
+            } else {
+                load
+            },
+            config: e.prerequisites[0].into(),
+            configured: Path::new(e.prerequisites[0]).is_file(),
+            missing,
+        });
+    }
+    let docker = output(Command::new("/usr/bin/docker").args([
+        "--host",
+        "unix:///var/run/docker.sock",
+        "compose",
+        "version",
+        "--short",
+    ]))
+    .unwrap_or_default();
+    if docker.is_empty() {
+        blockers.push("Install Docker Engine with the Compose plugin on the system host.".into());
+    }
+    if !Path::new("/run/docker.sock").exists() {
+        blockers.push("The system Docker socket is unavailable.".into());
+    }
+    for bin in [
+        "/usr/bin/redis-server",
+        "/usr/bin/redis-cli",
+        "/usr/sbin/nft",
+        "/usr/bin/curl",
+    ] {
+        if !Path::new(bin).is_file() {
+            blockers.push(format!("Missing prerequisite: {bin}"));
+        }
+    }
+    let ports = ports(s.port_offset);
+    Ok(Preview {
+        settings: s,
+        address,
+        interfaces,
+        distribution_redis: system_state("redis-server.service", "ActiveState"),
+        public_key_sha256,
+        docker,
+        ports,
+        engines,
+        blockers,
+        required_inputs,
+        steps: vec![
+            "Install the four verified packages and provision operator access",
+            "Render Manager, TAP, Physics and Cartograph settings",
+            "Protect Sentra endpoints and provision a separate Redis data directory",
+            "Start persistent Docker Kafka, Kafka UI and PostgreSQL/pgvector",
+            "Create topics, database roles and schema; verify readiness",
+        ],
+    })
+}
+fn show(p: &Preview) {
+    println!(
+        "Host address: {} | Capture: {} | Operator UID: {} | Tenant: {}",
+        p.address.map(|a| a.to_string()).unwrap_or_default(),
+        p.settings.interface,
+        p.settings.uid,
+        p.settings.tenant
+    );
+    for e in &p.engines {
+        println!(
+            "  {:14} {:12} {}  {}",
+            e.id,
+            e.service,
+            e.release.as_deref().unwrap_or("missing package"),
+            if e.configured {
+                "configured"
+            } else {
+                "needs configuration"
+            }
+        );
+    }
+    println!("Available capture interfaces: {}", p.interfaces.join(", "));
+    println!(
+        "Manager: {} | SOCB: {}",
+        p.settings.origin.as_deref().unwrap_or("local Unix socket"),
+        if p.settings.generate_socb_key {
+            "local key"
+        } else {
+            p.settings
+                .socb_public_key
+                .as_ref()
+                .and_then(|p| p.to_str())
+                .unwrap_or("selection required")
+        }
+    );
+    println!(
+        "Distribution Redis: {} | Docker Compose: {}",
+        p.distribution_redis, p.docker
+    );
+    println!("Ports: {:?}", p.ports);
+    for line in p.steps.iter().copied().chain(
+        p.blockers
+            .iter()
+            .chain(&p.required_inputs)
+            .map(String::as_str),
+    ) {
+        println!("  {line}");
+    }
+}
+fn record_hash(path: &Path) -> Result<String> {
+    let file = if path.join("build-record.json").is_file() {
+        "build-record.json"
+    } else {
+        "release-record.json"
+    };
+    package::hash(&path.join(file))
+}
+fn digest(p: &Preview) -> Result<String> {
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&json!([
+            p.settings,
+            p.public_key_sha256,
+            p.address,
+            p.ports,
+            p.engines
+                .iter()
+                .map(|e| (&e.package, &e.release, &e.record_sha256))
+                .collect::<Vec<_>>()
+        ]))?)
+    ))
+}
+fn elevate(cli: &Cli, p: &Preview, action: Action) -> Result<()> {
+    let s = &p.settings;
+    let mut c = console::native_command(true, crate::web::jobs::is_web_get())?;
+    c.arg("--source-root").arg(acquire::source_dir(cli)?);
+    if let Some(out) = &cli.output_root {
+        c.arg("--output-root").arg(std::path::absolute(out)?);
+    }
+    c.args([
+        "configure",
+        if action == Action::Start {
+            "start"
+        } else {
+            "apply"
+        },
+        "--yes",
+        "--approved",
+        &digest(p)?,
+        "--tenant",
+        &s.tenant,
+        "--interface",
+        &s.interface,
+        "--uid",
+        &s.uid.to_string(),
+    ]);
+    for e in &p.engines {
+        c.arg("--package").arg(e.package.as_ref().unwrap());
+    }
+    if s.generate_socb_key {
+        c.arg("--generate-socb-key");
+    }
+    if let Some(k) = &s.socb_public_key {
+        c.arg("--socb-public-key").arg(k);
+    }
+    for (flag, val) in [
+        ("--origin", &s.origin),
+        ("--exchange-url", &s.exchange_url),
+        ("--appliance-id", &s.appliance_id),
+    ] {
+        if let Some(v) = val {
+            c.args([flag, v]);
+        }
+    }
+    if let Some(file) = &s.device_session_file {
+        c.arg("--device-session-file").arg(file);
+    }
+    crate::checked(&mut c)
+}
+pub fn run(cli: &Cli, opts: &Options) -> Result<()> {
+    let mut o = opts.clone();
+    let mut p = selection(cli, &o)?;
+    if o.action == Action::Plan {
+        return if o.json {
+            crate::print_json(&p)
+        } else {
+            show(&p);
+            Ok(())
+        };
+    }
+    if !o.yes {
+        show(&p);
+        for e in &p.engines {
+            if e.candidates.len() != 1 {
+                for (index, path) in e.candidates.iter().enumerate() {
+                    let record = if path.join("build-record.json").is_file() {
+                        "build-record.json"
+                    } else {
+                        "release-record.json"
+                    };
+                    let metadata = package::read_json(&path.join(record))?;
+                    println!(
+                        "  {}. {}  {}",
+                        index + 1,
+                        metadata["version"].as_str().unwrap_or("unknown version"),
+                        path.display()
+                    );
+                }
+                let path = input(
+                    &format!("Select the prepared {} package by number or path", e.id),
+                    "",
+                )?;
+                ensure!(
+                    !path.is_empty(),
+                    "Prepare a package for {} before starting",
+                    e.id
+                );
+                let choice = match path.parse::<usize>() {
+                    Ok(number) => e
+                        .candidates
+                        .get(
+                            number
+                                .checked_sub(1)
+                                .context("Select a listed package number")?,
+                        )
+                        .context("Select a listed package number")?
+                        .clone(),
+                    Err(_) => PathBuf::from(path).canonicalize()?,
+                };
+                ensure!(
+                    choice
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with(&format!("{}-", e.id))),
+                    "Expected a package for {}",
+                    e.id
+                );
+                o.packages.push(choice);
+            }
+        }
+        o.interface = Some(input("Capture interface", &p.settings.interface)?);
+        o.tenant = Some(input("Tenant", &p.settings.tenant)?);
+        if p.settings.uid == 0 {
+            o.uid = Some(input("Operator UID", "")?.parse()?);
+        }
+        let profile = if p.settings.origin.is_some() {
+            "web".into()
+        } else {
+            input("Manager profile (local/web)", "local")?
+        };
+        ensure!(
+            matches!(profile.as_str(), "local" | "web"),
+            "Select local or web"
+        );
+        if p.settings.origin.is_none() && profile == "web" {
+            let default_origin = p
+                .address
+                .map(|address| format!("https://{address}:3001"))
+                .unwrap_or_default();
+            o.origin = Some(input("HTTPS web origin", &default_origin)?);
+            o.exchange_url = Some(input("HTTPS session exchange URL", "")?);
+            o.appliance_id = Some(input("Appliance ID", "")?);
+            o.device_session_file = Some(input("Root-owned device session file", "")?.into());
+        }
+        if !p.settings.generate_socb_key && p.settings.socb_public_key.is_none() {
+            let key = input(
+                "SOCB public key path (or type generate for a new local key)",
+                "",
+            )?;
+            if key == "generate" {
+                o.generate_socb_key = true;
+            } else if !key.is_empty() {
+                o.socb_public_key = Some(key.into());
+            }
+        }
+        p = selection(cli, &o)?;
+        show(&p);
+    }
+    ensure!(
+        p.blockers.is_empty() && p.required_inputs.is_empty(),
+        "{}",
+        [p.blockers, p.required_inputs].concat().join("\n")
+    );
+    if !o.yes
+        && !matches!(
+            acquire::ask("Apply this plan? [y/N]")?
+                .unwrap_or_default()
+                .to_lowercase()
+                .as_str(),
+            "y" | "yes"
+        )
+    {
+        println!("Configuration cancelled.");
+        return Ok(());
+    }
+    if unsafe { libc::geteuid() } != 0 {
+        return elevate(cli, &p, o.action);
+    }
+    if let Some(hash) = o.approved {
+        ensure!(
+            hash == digest(&p)?,
+            "The host or selected packages changed. Review the plan again."
+        );
+    }
+    install::apply(cli, &p)?;
+    if o.action == Action::Start {
+        start_services()?;
+        install::readiness(&p.settings)?;
+    }
+    println!("Kafka UI: http://127.0.0.1:{}", p.ports["kafka_ui"]);
+    Ok(())
+}
+fn start_services() -> Result<()> {
+    service::client("start","all").context("Engine startup failed. Check systemctl --failed and the journal of the failing unit. For Cartograph ingest, inspect http://127.0.0.1:9465/ready for the Kafka offset sampling reason.")
+}
+pub fn start(cli: &Cli) -> Result<()> {
+    if Path::new(COMPLETE).exists()
+        || (read_settings()?.is_none()
+            && catalog::ENGINES.iter().all(|e| {
+                e.prerequisites.iter().all(|f| match fs::metadata(f) {
+                    Ok(m) => m.is_file(),
+                    Err(e) => e.kind() == std::io::ErrorKind::PermissionDenied,
+                }) && system_state(e.unit, "LoadState") == "loaded"
+            }))
+    {
+        if unsafe { libc::geteuid() } == 0 {
+            service::client("start", "all")?;
+            if let Some(s) = read_settings()? {
+                install::readiness(&s)?;
+            }
+            return Ok(());
+        }
+        return console::native(&["start".into(), "all".into()], true);
+    }
+    run(
+        cli,
+        &Options {
+            action: Action::Start,
+            ..Options::default()
+        },
+    )
+}
+pub fn shared() -> Result<bool> {
+    if !host::destination(Path::new("/"), COMPLETE)?.try_exists()? {
+        return Ok(false);
+    }
+    let s = read_settings()?.context("Missing shared-host settings")?;
+    install::verify_redis(&s)?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests;

@@ -69,7 +69,7 @@ fn preflight(op: &str, e: &Engine) -> Result<()> {
             e.id
         );
     }
-    if starting && e.id == "physics" {
+    if starting && e.id == "physics" && !crate::configure::shared()? {
         for unit in ["redis.service", "redis-server.service"] {
             ensure!(
                 !query(&["is-active", "--quiet", unit])?.0

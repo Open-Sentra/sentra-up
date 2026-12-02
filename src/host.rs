@@ -85,7 +85,7 @@ pub(crate) fn trusted(root: &Path, p: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn destination(root: &Path, dest: &str) -> Result<PathBuf> {
+pub(crate) fn destination(root: &Path, dest: &str) -> Result<PathBuf> {
     let p = path(root, dest);
     for ancestor in p.ancestors().take_while(|p| p.starts_with(root)) {
         trusted(root, ancestor)?;
@@ -334,6 +334,14 @@ pub(crate) fn engine_entries(pkg: &Path, v: &package::Verified) -> Vec<Entry> {
     entries
 }
 pub fn install(p: &Path, root: &Path, config: Option<&Path>) -> Result<()> {
+    install_profile(p, root, config, false)
+}
+pub(crate) fn install_profile(
+    p: &Path,
+    root: &Path,
+    config: Option<&Path>,
+    shared: bool,
+) -> Result<()> {
     crate::activity::step(&format!("Engine installation target: {}", root.display()));
     let root = root_path(root)?;
     let _lock = lock(&root)?;
@@ -405,11 +413,15 @@ pub fn install(p: &Path, root: &Path, config: Option<&Path>) -> Result<()> {
             )?;
         }
         for name in e.upstream_tmp {
-            checked(
-                Command::new("/usr/bin/systemd-tmpfiles")
-                    .arg("--create")
-                    .arg(format!("/usr/lib/tmpfiles.d/{name}.conf")),
-            )?;
+            if shared && *name == "sentra-redis" {
+                continue;
+            }
+            let mut cmd = Command::new("/usr/bin/systemd-tmpfiles");
+            cmd.arg("--create");
+            if shared && *name == "sentra-cartograph" {
+                cmd.arg("--exclude-prefix=/etc/sentra/pgbackrest");
+            }
+            checked(cmd.arg(format!("/usr/lib/tmpfiles.d/{name}.conf")))?;
         }
         checked(systemctl().arg("daemon-reload"))?;
     }

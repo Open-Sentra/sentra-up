@@ -282,6 +282,7 @@ pub const GUIDES:&[Guide]=&[
     guide("setup","Install the management service","Installation","Install the Sentra Up executable, socket and management service under the target root. Select upgrade to update an existing installation."),
     guide("run","Run a package in the foreground","Execution","Verify the package and run the engine with the supplied arguments. Monitor its output here or cancel the web job."),
     guide("status","Query service status","Service","Query the management socket for engine installation and systemd state."),
+    guide("configure","Prepare and Start All","Service","Review host networking, packages, Kafka and database settings. Confirm the shared-host plan before installing and starting all four engines."),
     guide("start","Start service","Service","Check the installation and dependencies, then start the selected engine's primary unit."),
     guide("stop","Stop service","Service","Stop the engine's primary unit. Selecting all engines applies the shutdown order."),
     guide("enable","Enable at boot","Service","Check the installation, then enable the engine's systemd unit at boot."),

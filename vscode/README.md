@@ -7,3 +7,5 @@ Select an engine to prepare a package from a release or source. Review its insta
 If the controller is missing, use **Installation Guide**, install it on the workspace host and select **Retry**. The extension runs as the current user. Administrator credentials are requested by the operating system in a terminal.
 
 [Installation and operator guide](https://github.com/Open-Sentra/sentra-up#vs-code)
+
+Select **Prepare and Start All** in the Engines view to configure a shared host. The integrated task terminal shows package and network discovery, Manager and SOCB choices, the approval prompt and per-engine readiness.

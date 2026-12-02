@@ -56,6 +56,11 @@ pub fn pack(source: &Path, output: &Path) -> Result<PathBuf> {
 // never controls ownership, effective permissions, links, or host paths.
 pub fn extract(file: File, scratch: &Path, engine: &Engine) -> Result<PathBuf> {
     let mut allowed: BTreeSet<_> = package::paths(engine).into_iter().collect();
+    allowed.extend(
+        package::supplemental(engine)
+            .iter()
+            .map(|p| format!("{}/{p}", engine.project)),
+    );
     allowed.extend(["build-record.json", "plan.json", "release-record.json"].map(String::from));
     let binary = package::binary_path(engine);
     let mut archive = tar::Archive::new(GzDecoder::new(file).take(MAX_BYTES + 1));

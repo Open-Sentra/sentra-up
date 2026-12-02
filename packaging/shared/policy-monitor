@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+snapshot=/run/sentra-up-policy/expected
+/usr/sbin/nft -ns list table inet sentra_up_shared > "$snapshot"
+while /usr/bin/sleep 1; do
+    /usr/sbin/nft -ns list table inet sentra_up_shared > "$snapshot.current"
+    /usr/bin/cmp -s "$snapshot" "$snapshot.current" || exit 1
+done

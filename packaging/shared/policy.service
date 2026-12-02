@@ -1,0 +1,15 @@
+[Unit]
+Description=Sentra shared-host loopback access policy
+Before=sentra-up-infra.service
+
+[Service]
+Type=exec
+RuntimeDirectory=sentra-up-policy
+RuntimeDirectoryMode=0700
+ExecStartPre=/usr/sbin/nft -f /etc/sentra-up/loopback.nft
+ExecStart=/usr/local/libexec/sentra-up-policy-monitor
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN

@@ -7,6 +7,9 @@ license = "GPL-3.0-only"
 description = "Local Sentra engine builder and systemd service controller"
 
 [dependencies]
+toml = "0.8.23"
+base64 = "0.22"
+url = "2.5"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }

@@ -1,0 +1,49 @@
+name: sentra-up-shared
+services:
+  kafka:
+    restart: on-failure
+    image: apache/kafka@sha256:4ceccc577f03f51f6af8dbfda55194d0d892f4fa7913ffbded567ce3895622ed
+    user: "@KAFKA_UID@:@KAFKA_GID@"
+    network_mode: host
+    environment:
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+      LOG_DIR: /tmp/kafka-logs
+    volumes:
+      - /var/lib/sentra-up-kafka:/var/lib/kafka/data
+      - /etc/sentra-up/admin.properties:/etc/sentra-admin.properties:ro
+      - /etc/sentra-up/broker.properties:/etc/sentra-broker.properties:ro
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        if [ ! -f /var/lib/kafka/data/meta.properties ]; then
+          /opt/kafka/bin/kafka-storage.sh format -t @CLUSTER@ -c /etc/sentra-broker.properties
+        fi
+        exec /opt/kafka/bin/kafka-server-start.sh /etc/sentra-broker.properties
+  postgres:
+    restart: on-failure
+    image: pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
+    ports: ["127.0.0.1:@PG@:5432"]
+    environment:
+      POSTGRES_DB: cartograph
+      POSTGRES_PASSWORD_FILE: /run/secrets/owner
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - /etc/sentra-up/grants:/srv/grants:ro
+      - /etc/sentra-up/postgres-password:/run/secrets/owner:ro
+  kafka-ui:
+    restart: on-failure
+    image: ghcr.io/kafbat/kafka-ui@sha256:8dd62c9b18a01b732824cae91c6fe5203fac8e931448a2a639bd20270b8fed2b
+    network_mode: host
+    environment:
+      SERVER_ADDRESS: 127.0.0.1
+      SERVER_PORT: "@UI@"
+      JAVA_TOOL_OPTIONS: -Xms64m -Xmx256m
+      KAFKA_CLUSTERS_0_NAME: Sentra
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: 127.0.0.1:@AUTH@
+      KAFKA_CLUSTERS_0_READONLY: "true"
+      KAFKA_CLUSTERS_0_PROPERTIES_SECURITY_PROTOCOL: SASL_PLAINTEXT
+      KAFKA_CLUSTERS_0_PROPERTIES_SASL_MECHANISM: PLAIN
+      KAFKA_CLUSTERS_0_PROPERTIES_SASL_JAAS_CONFIG: 'org.apache.kafka.common.security.plain.PlainLoginModule required username="ui" password="@UI_PASSWORD@";'
+volumes:
+  pgdata:

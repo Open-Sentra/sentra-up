@@ -1,0 +1,19 @@
+[Unit]
+Description=Sentra shared-host Kafka, Kafka UI and PostgreSQL
+Requires=docker.service
+PartOf=docker.service
+BindsTo=sentra-loopback-policy.service
+After=docker.service sentra-loopback-policy.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/etc/sentra-up
+ExecStart=/usr/bin/docker --host unix:///var/run/docker.sock compose -f /etc/sentra-up/compose.yaml up -d
+ExecStartPost=/usr/local/libexec/sentra-up-wait-infra
+ExecStop=/usr/bin/docker --host unix:///var/run/docker.sock compose -f /etc/sentra-up/compose.yaml stop
+TimeoutStartSec=15min
+TimeoutStopSec=2min
+
+[Install]
+WantedBy=multi-user.target

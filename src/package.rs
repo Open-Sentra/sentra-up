@@ -107,6 +107,31 @@ pub fn paths(e: &Engine) -> Vec<String> {
     paths.extend(catalog::package_assets(e).map(|a| format!("{}/{}", e.project, a.src)));
     paths
 }
+pub fn supplemental(e: &Engine) -> &'static [&'static str] {
+    match e.id {
+        "tap" => &["config/sentra-tap.local-afpacket.toml"],
+        "control-plane" => &["config/sentra-manager.toml"],
+        "cartograph" => &[
+            "deploy/kafka/topics-v1.toml",
+            "deploy/postgres/runtime-role-grants-v14-split.sql",
+            "deploy/postgres/runtime-role-grants-v15-split.sql",
+            "deploy/postgres/runtime-role-grants-v16-split.sql",
+            "deploy/postgres/runtime-role-grants-v17-split.sql",
+            "deploy/postgres/runtime-role-grants-v18-split.sql",
+        ],
+        _ => &[],
+    }
+}
+pub fn inventory_paths(e: &Engine, files: &BTreeSet<String>) -> Vec<String> {
+    let mut expected = paths(e);
+    expected.extend(
+        supplemental(e)
+            .iter()
+            .map(|p| format!("{}/{p}", e.project))
+            .filter(|p| files.contains(p)),
+    );
+    expected
+}
 fn ensure_unique_file(p: &Path, bytes: &[u8]) -> Result<()> {
     let mut tmp = NamedTempFile::new_in(p.parent().unwrap())?;
     io::Write::write_all(&mut tmp, bytes)?;
@@ -188,7 +213,14 @@ pub fn build(root: &Path, out: &Path, e: &Engine, version: &str, reuse: bool) ->
     let args = catalog::argv(e);
     let mut step = vec!["cargo"];
     step.extend(&args);
-    let outputs: Vec<_> = paths(e)
+    let mut package_paths = paths(e);
+    for rel in supplemental(e) {
+        if checkout.join(rel).try_exists()? {
+            package_paths.push(format!("{}/{rel}", e.project));
+        }
+    }
+    let outputs: Vec<_> = package_paths
+        .clone()
         .into_iter()
         .map(|p| p.split_once('/').unwrap().1.to_owned())
         .collect();
@@ -220,14 +252,14 @@ pub fn build(root: &Path, out: &Path, e: &Engine, version: &str, reuse: bool) ->
     eprintln!("building {} at {} ({version})", e.id, &sha[..12]);
     // Obtain static service inputs from the committed tree before the build runs.
     let pkg = work.path().join(&id);
-    for a in catalog::package_assets(e) {
-        let file = checkout.join(a.src);
+    for rel in outputs.iter().filter(|rel| !rel.starts_with("target/")) {
+        let file = checkout.join(rel);
         ensure!(
             file.canonicalize()? == file && file.is_file(),
             "invalid asset {}",
-            a.src
+            rel
         );
-        let target = pkg.join(e.project).join(a.src);
+        let target = pkg.join(e.project).join(rel);
         fs::create_dir_all(target.parent().unwrap())?;
         fs::copy(file, target)?;
     }
@@ -243,7 +275,7 @@ pub fn build(root: &Path, out: &Path, e: &Engine, version: &str, reuse: bool) ->
     let binary = pkg.join(binary_path(e));
     fs::create_dir_all(binary.parent().unwrap())?;
     fs::copy(target.join("release").join(e.binary), &binary)?;
-    let artifacts: BTreeMap<_, _> = paths(e)
+    let artifacts: BTreeMap<_, _> = package_paths
         .into_iter()
         .map(|p| Ok((p.clone(), hash(&pkg.join(p))?)))
         .collect::<Result<_>>()?;
@@ -343,7 +375,7 @@ pub fn verify(p: &Path) -> Result<Verified> {
             );
         }
         catalog::valid_version(plan["version"].as_str().context("missing version")?)?;
-        let expected = paths(e);
+        let expected = inventory_paths(e, &files);
         let artifacts = m["artifacts"].as_object().context("artifact inventory")?;
         ensure!(
             files.len() == expected.len() + 2 && artifacts.len() == expected.len(),
