@@ -24,18 +24,33 @@ const INFRA_UNIT: &str = "/etc/systemd/system/sentra-up-infra.service";
 const ORDER: &str = "[Unit]\nRequires=sentra-up-infra.service\nAfter=sentra-up-infra.service\n";
 
 fn put(name: &str, data: &[u8], mode: u32, gid: u32) -> Result<()> {
+    put_reviewed(name, data, mode, gid, None)
+}
+
+fn put_reviewed(
+    name: &str,
+    data: &[u8],
+    mode: u32,
+    gid: u32,
+    previous: Option<&[u8]>,
+) -> Result<()> {
     let path = host::destination(Path::new("/"), name)?;
+    let mut replace = false;
     if path.try_exists()? {
         let m = fs::symlink_metadata(&path)?;
         ensure!(
-            m.is_file()
-                && m.nlink() == 1
-                && m.gid() == gid
-                && m.mode() & 0o7777 == mode
-                && fs::read(&path)? == data,
+            m.is_file() && m.nlink() == 1 && m.gid() == gid && m.mode() & 0o7777 == mode,
             "Existing file differs from the reviewed configuration: {name}"
         );
-        return Ok(());
+        let existing = fs::read(&path)?;
+        if existing == data {
+            return Ok(());
+        }
+        ensure!(
+            previous == Some(existing.as_slice()),
+            "Existing file differs from the reviewed configuration: {name}"
+        );
+        replace = true;
     }
     let parent = path.parent().context("Missing destination directory")?;
     fs::DirBuilder::new()
@@ -48,17 +63,21 @@ fn put(name: &str, data: &[u8], mode: u32, gid: u32) -> Result<()> {
     tmp.as_file()
         .set_permissions(fs::Permissions::from_mode(mode))?;
     tmp.as_file().sync_all()?;
-    tmp.persist_noclobber(&path)?;
+    if replace {
+        tmp.persist(&path)?;
+    } else {
+        tmp.persist_noclobber(&path)?;
+    }
     File::open(parent)?.sync_all()?;
     Ok(())
 }
 fn id(account: &str, flag: &str) -> Result<u32> {
     Ok(output(Command::new("/usr/bin/id").args([flag, account]))?.parse()?)
 }
-fn user(uid: u32) -> Result<String> {
+pub(super) fn user(uid: u32) -> Result<String> {
     output(Command::new("/usr/bin/id").args(["-nu", &uid.to_string()]))
 }
-fn as_user(name: &str, program: &str) -> Command {
+pub(super) fn as_user(name: &str, program: &str) -> Command {
     let mut c = Command::new("/usr/sbin/runuser");
     c.args(["-u", name, "--", program]);
     c
@@ -75,7 +94,7 @@ fn stdin_cmd(c: &mut Command, data: &[u8]) -> Result<()> {
     written?;
     Ok(())
 }
-fn compose() -> Command {
+pub(super) fn compose() -> Command {
     let mut c = Command::new("/usr/bin/docker");
     c.env_clear()
         .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
@@ -391,12 +410,8 @@ fn check_new_stack() -> Result<()> {
     );
     Ok(())
 }
-pub(super) fn apply(cli: &Cli, p: &Preview, action: Action) -> Result<()> {
+fn configuration_lock() -> Result<File> {
     let root = Path::new("/");
-    // The controller installs group-readable configs even with a private login umask.
-    unsafe {
-        libc::umask(0o022);
-    }
     let state = host::destination(root, STATE)?;
     fs::DirBuilder::new()
         .recursive(true)
@@ -410,6 +425,88 @@ pub(super) fn apply(cli: &Cli, p: &Preview, action: Action) -> Result<()> {
         .custom_flags(libc::O_NOFOLLOW)
         .open(host::destination(root, &format!("{STATE}/configure.lock"))?)?;
     lock.lock()?;
+    Ok(lock)
+}
+
+pub(super) fn start_installed(s: &Settings) -> Result<()> {
+    let _configure_lock = configuration_lock()?;
+    start_services()?;
+    let root = Path::new("/");
+    let _install_lock = host::lock(root)?;
+    readiness(s)?;
+    let mut pins = BTreeMap::new();
+    for e in catalog::ENGINES {
+        if let Some(i) = release_set::installed(root, e.id)? {
+            if let (Some(version), Some(record_sha256)) = (i.version, i.record_sha256) {
+                ensure!(
+                    crate::remove_package::installed(e)?.as_ref() == Some(&i.release),
+                    "Installed inventory changed; run configure start"
+                );
+                pins.insert(
+                    e.id.into(),
+                    release_set::Pin {
+                        release: i.release,
+                        version,
+                        record_sha256,
+                    },
+                );
+            }
+        }
+    }
+    if pins.len() == catalog::ENGINES.len() {
+        release_set::write(
+            &host::destination(root, release_set::LAST_READY)?,
+            &ReleaseSet::new(pins),
+            true,
+        )?;
+    } else {
+        println!("Run configure start once to record package hashes for this older installation.");
+    }
+    Ok(())
+}
+
+fn install_physics_extensions(dir: &Path) -> Result<()> {
+    let suffix = format!(
+        "{}/{}",
+        crate::offline::DUCKDB,
+        crate::offline::duckdb_platform()
+    );
+    let public = format!("/usr/local/share/sentra-up/duckdb/{suffix}");
+    let cache = format!("/data/sentra/.duckdb/extensions/{suffix}");
+    let account = "sentra-physics";
+    crate::checked(as_user(account, "/usr/bin/mkdir").args(["-p", &cache]))?;
+    for (name, digest) in crate::offline::physics_extensions() {
+        let bytes = package::read_regular(&dir.join(name), 128 << 20)?;
+        ensure!(
+            format!("{:x}", Sha256::digest(&bytes)) == digest,
+            "DuckDB extension changed: {name}"
+        );
+        let source = format!("{public}/{name}");
+        put(&source, &bytes, 0o644, 0)?;
+        let dest = format!("{cache}/{name}");
+        // Resolve and modify the engine-owned cache only as the engine account.
+        if as_user(account, "/usr/bin/test")
+            .args(["-f", &dest])
+            .status()?
+            .success()
+        {
+            crate::checked(as_user(account, "/usr/bin/cmp").args(["--silent", &source, &dest]))
+                .with_context(|| format!("Existing Physics extension differs: {dest}"))?;
+        } else {
+            crate::checked(as_user(account, "/usr/bin/ln").args(["-sT", &source, &dest]))?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn apply(cli: &Cli, p: &Preview, options: &Options) -> Result<()> {
+    let root = Path::new("/");
+    // The controller installs group-readable configs even with a private login umask.
+    unsafe {
+        libc::umask(0o022);
+    }
+    let _configure_lock = configuration_lock()?;
+    let state = host::destination(root, STATE)?;
     let s = &p.settings;
     if let (Some(origin), Some(exchange)) = (&s.origin, &s.exchange_url) {
         for (url, authority) in [(origin, false), (exchange, true)] {
@@ -472,6 +569,15 @@ pub(super) fn apply(cli: &Cli, p: &Preview, action: Action) -> Result<()> {
         "The TAP rule directory changed. Review the plan again."
     );
     println!("TAP rule directory: {}", rules.dir());
+    let pins = verified
+        .iter()
+        .map(|v| {
+            Ok((
+                v.engine.id.to_owned(),
+                release_set::pin(&pkgs[v.engine.id], v)?,
+            ))
+        })
+        .collect::<Result<BTreeMap<_, _>>>()?;
     let installs = verified
         .iter()
         .map(|v| host::prepare_engine(root, &pkgs[v.engine.id], v, Some(rules)))
@@ -488,7 +594,16 @@ pub(super) fn apply(cli: &Cli, p: &Preview, action: Action) -> Result<()> {
             );
         }
     }
-    put(SETTINGS, &serde_json::to_vec_pretty(s)?, 0o644, 0)?;
+    let compose_template = crate::offline::compose(&s.offline_images)?;
+    let mut online = s.clone();
+    online.offline_images.clear();
+    put_reviewed(
+        SETTINGS,
+        &serde_json::to_vec_pretty(s)?,
+        0o644,
+        0,
+        Some(&serde_json::to_vec_pretty(&online)?),
+    )?;
     println!("Installing verified engine artifacts and shared-host configuration.");
     let public = match public {
         Some(k) => k,
@@ -497,6 +612,9 @@ pub(super) fn apply(cli: &Cli, p: &Preview, action: Action) -> Result<()> {
     stdin_cmd(Command::new("/usr/bin/systemd-sysusers").arg("-"),b"u sentra-up-kafka - \"Sentra Kafka\"\nu sentra-up-redis - \"Sentra Redis\"\nu sentra-up-migrate - \"Sentra migration\"\n")?;
     for install in installs {
         install.install(root, None)?;
+    }
+    if let Some(images) = &options.offline_images {
+        install_physics_extensions(images.parent().context("Missing offline kit directory")?)?;
     }
     let cart = id("sentra-cartograph", "-g")?;
     let migrate = id("sentra-up-migrate", "-g")?;
@@ -530,21 +648,28 @@ pub(super) fn apply(cli: &Cli, p: &Preview, action: Action) -> Result<()> {
         "sentra-manager-cli",
         &user(s.uid)?,
     ]))?;
-    let roles = write_infrastructure(p, cart, migrate)?;
+    let roles = write_infrastructure(p, cart, migrate, &compose_template)?;
     install_units(p)?;
     provision_data(p, &roles)?;
     put(COMPLETE, b"sentra-up shared host v1\n", 0o644, 0)?;
     // The service takes its own shared install lock during start. Keep the
     // configure lock until this selection has completed its readiness checks.
     drop(install_lock);
-    if action == Action::Start {
+    if options.action == Action::Start {
         start_services()?;
         readiness(s)?;
+        let path = host::destination(root, release_set::LAST_READY)?;
+        release_set::write(&path, &ReleaseSet::new(pins), true)?;
     }
     Ok(())
 }
 
-fn write_infrastructure(p: &Preview, cart: u32, migrate: u32) -> Result<String> {
+fn write_infrastructure(
+    p: &Preview,
+    cart: u32,
+    migrate: u32,
+    compose_template: &str,
+) -> Result<String> {
     let kafka_uid = id("sentra-up-kafka", "-u")?;
     let kafka_gid = id("sentra-up-kafka", "-g")?;
     let kafka_dir = Path::new("/var/lib/sentra-up-kafka");
@@ -587,11 +712,12 @@ fn write_infrastructure(p: &Preview, cart: u32, migrate: u32) -> Result<String> 
         0o755,
         0,
     )?;
-    put(
+    put_reviewed(
         COMPOSE,
-        render(include_str!("../../packaging/shared/compose.yaml")).as_bytes(),
+        render(compose_template).as_bytes(),
         0o600,
         0,
+        Some(render(include_str!("../../packaging/shared/compose.yaml")).as_bytes()),
     )?;
     put(
         "/etc/sentra-up/broker.properties",

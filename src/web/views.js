@@ -422,6 +422,18 @@ async function fillDetail(node, id) {
         .map((e) => [stamp(e.time), label(e.actor), label(e.kind), eventDetail(e)]),
     ),
   );
+  const journal = el("div");
+  const showLogs = async (admin=false) => {
+    node.dataset.logs = "open";
+    try {
+      const log = await api("logs", {id,admin});
+      journal.replaceChildren(table(["Time","Service","Message"],log.entries.map(r=>[stamp(Number(r.time_us)/1000),r.unit || "systemd",r.message])));
+      if (log.note) journal.append(el("p",log.note));
+      if (log.restricted) journal.append(button("Read with administrator access",()=>showLogs(true)));
+    } catch (err) { journal.textContent = err.message; }
+  };
+  body.append(button("Service logs",()=>showLogs()),journal);
+  if(o.status === "failed" || node.dataset.logs === "open") await showLogs();
 }
 function eventDetail(e) {
   if (e.kind === "request") {

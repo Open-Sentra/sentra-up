@@ -56,6 +56,10 @@ pub(crate) fn native_command(admin: bool, graphical: bool) -> Result<Command> {
         installed.is_file(),
         "Install first: sudo ./target/release/sentra-up setup"
     );
+    Ok(admin_program(installed, graphical))
+}
+
+pub(crate) fn admin_program(program: &Path, graphical: bool) -> Command {
     let desktop = env::var_os("DISPLAY").is_some() || env::var_os("WAYLAND_DISPLAY").is_some();
     let mut command = if graphical && desktop && Path::new("/usr/bin/pkexec").is_file() {
         let mut c = Command::new("/usr/bin/pkexec");
@@ -69,8 +73,8 @@ pub(crate) fn native_command(admin: bool, graphical: bool) -> Result<Command> {
         c.arg("--");
         c
     };
-    command.arg(installed);
-    Ok(command)
+    command.arg(program);
+    command
 }
 pub(crate) fn elevated(cmd: &Cmd) -> bool {
     let root = match cmd {

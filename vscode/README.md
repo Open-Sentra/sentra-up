@@ -9,3 +9,5 @@ If the controller is missing, use **Installation Guide**, install it on the work
 [Installation and operator guide](https://github.com/Open-Sentra/sentra-up#vs-code)
 
 Select **Prepare and Start All** in the Engines view to configure a shared host. The integrated task terminal shows package and network discovery, Manager and SOCB choices, the approval prompt and per-engine readiness.
+
+Use the Engines view menu to preview changes, run health checks or start a saved release set. The Packages menu exports the last verified set, creates an offline kit and installs a kit after checking its SHA-256. In Recent Operations, right-click an operation and choose **Show Service Logs for Operation** to read the matching system journal interval.

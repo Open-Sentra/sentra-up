@@ -22,6 +22,11 @@ pub(super) struct Form {
     arguments: Vec<String>,
     service: bool,
     upgrade: bool,
+    admin: bool,
+    set: String,
+    kit: String,
+    sha256: String,
+    packages: Vec<String>,
 }
 
 impl Form {
@@ -47,7 +52,53 @@ impl Form {
                 );
                 args.push(self.package.clone());
             }
-            "configure" => args.push("start".into()),
+            "doctor" => {
+                args.push("--json".into());
+                if self.admin {
+                    args.push("--admin".into());
+                }
+            }
+            "configure" | "configure-plan" | "configure-set" => {
+                args = vec![
+                    "configure".into(),
+                    if op == "configure-plan" {
+                        "plan"
+                    } else {
+                        "start"
+                    }
+                    .into(),
+                ];
+                if op == "configure-plan" {
+                    args.push("--json".into());
+                }
+                if op == "configure-set" {
+                    args.push(format!("--set={}", self.set));
+                }
+                for p in &self.packages {
+                    args.push(format!("--package={p}"));
+                }
+            }
+            "release-set" => args.push(format!("--output={}", self.output)),
+            "offline-create" => {
+                args = vec![
+                    "offline".into(),
+                    "create".into(),
+                    format!("--set={}", self.set),
+                    format!("--output={}", self.output),
+                ];
+            }
+            "offline-install" => {
+                ensure!(
+                    Path::new(&self.kit).is_absolute(),
+                    "Select an absolute kit path"
+                );
+                args = vec![
+                    "offline".into(),
+                    "install".into(),
+                    self.kit.clone(),
+                    format!("--sha256={}", self.sha256),
+                ];
+            }
             "remove-package" => {
                 ensure!(
                     !self.package.is_empty()

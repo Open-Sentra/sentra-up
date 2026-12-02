@@ -13,6 +13,10 @@ fn shared_upgrade_recovers_only_the_selected_inventory() -> Result<()> {
         files: Default::default(),
         legacy: false,
     };
+    fs::write(
+        pkg.path().join("build-record.json"),
+        br#"{"version":"1.0.0"}"#,
+    )?;
     let binary = pkg.path().join(&v.binary_path);
     fs::write(&binary, b"old executable")?;
     for asset in e.assets {

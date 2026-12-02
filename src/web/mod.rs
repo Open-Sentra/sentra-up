@@ -157,6 +157,8 @@ async fn overview(State(app): State<Shared>) -> Result<Json<Value>, Failure> {
 }
 #[derive(Deserialize)]
 struct OperationQuery {
+    #[serde(default)]
+    admin: bool,
     id: Option<i64>,
     before: Option<i64>,
 }
@@ -169,6 +171,21 @@ async fn operations(
             Some(id) => activity::detail(&app.journal, id)?,
             None => json!(app.journal.operations(None, q.before)?),
         }))
+    })
+    .await
+}
+async fn logs(
+    State(app): State<Shared>,
+    Json(q): Json<OperationQuery>,
+) -> Result<Json<Value>, Failure> {
+    read(move || {
+        crate::logs::read(
+            &app.journal,
+            q.id.ok_or_else(|| anyhow::anyhow!("Select an operation"))?,
+            q.admin,
+            true,
+        )
+        .map(Json)
     })
     .await
 }
@@ -271,6 +288,7 @@ fn routes(app: Shared) -> Router {
         .route("/api/state", get(state))
         .route("/api/overview", get(overview))
         .route("/api/operations", post(operations))
+        .route("/api/logs", post(logs))
         .route("/api/activity", post(events))
         .route("/api/export", post(export))
         .route("/api/browse", post(browse))

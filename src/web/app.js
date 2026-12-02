@@ -167,7 +167,7 @@ $("workspace").addEventListener("click", (e) => {
 function field(
   name,
   label,
-  { type = "text", value = "", choices, hint, required = false, list } = {},
+  { type = "text", value = "", choices, hint, required = false, list, file = false } = {},
 ) {
   const row = el("div"),
     wrap = el("div"),
@@ -182,8 +182,8 @@ function field(
   else if (type !== "textarea") input.type = type;
   if (type !== "checkbox") input.value = value;
   if (list) input.setAttribute("list", list);
-  if (!choices && ["root", "prefix", "package", "config", "output"].includes(name)) {
-    input.dataset.kind = name === "config" ? "file" : "dir";
+  if (!choices && ["root", "prefix", "package", "config", "output", "set", "kit"].includes(name)) {
+    input.dataset.kind = file || ["config","kit","set"].includes(name) ? "file" : "dir";
     const group = el("div");
     group.className = "path-input";
     group.append(
@@ -220,6 +220,26 @@ function fields() {
   ].includes(op);
   $("engine-row").hidden = !useEngine;
   $("engine").disabled = !useEngine;
+  if (op === "doctor") {
+    field("admin", "Check protected endpoints as service accounts", {type: "checkbox"});
+    return;
+  }
+  if (["configure", "configure-plan"].includes(op)) {
+    for (const e of model.engines) {
+      const rows = model.inventory.filter(p => !p.error && p.component === e.id && p.kind !== "legacy");
+      field("select-" + e.id, names[e.id], {choices: [["", "Select automatically if unique"], ...rows.map(p => [p.path,p.version + " · " + p.id])]});
+    }
+    return;
+  }
+  if (["release-set", "configure-set", "offline-create", "offline-install"].includes(op)) {
+    if (["configure-set","offline-create"].includes(op)) field("set","Verified release set",{required:true,value:model.output + "/ready-set.json"});
+    if (["release-set","offline-create"].includes(op)) field("output","New output file",{file:true,required:true,value:model.output + (op==="release-set"?"/ready-set.json":"/sentra-offline.tar")});
+    if (op==="offline-install") {
+      field("kit","Offline kit",{required:true});
+      field("sha256","Expected SHA-256",{required:true,hint:"Use the checksum supplied by the kit producer."});
+    }
+    return;
+  }
   if (op === "remove-package")
     field("package", "Prepared release", {
       choices: [["", "Select a package"], ...model.inventory.filter((p) => !p.error).map((p) => [p.id, p.version + " · " + p.id]), ["all", "All prepared packages in this workspace"]],
@@ -283,7 +303,7 @@ function renderJob() {
   const live = $("live-job"),
     stateKey = job.id + "/" + job.status;
   if (live.dataset.state !== stateKey || (q && promptKey !== job.id + "/" + q.number)) {
-    live.open = busy || job.status === "failed";
+    live.open = busy || job.status === "failed" || ["doctor","configure-plan"].includes(job.operation);
     live.dataset.state = stateKey;
   }
   $("start").disabled = busy;
@@ -317,10 +337,20 @@ function renderJob() {
   } else promptKey = "";
   const result = $("result");
   result.replaceChildren();
-  if (job.status === "done" && ["plan", "verify", "inspect"].includes(job.operation)) {
+  if (job.status === "done" && ["plan", "verify", "inspect", "doctor", "configure-plan"].includes(job.operation)) {
     try {
       const parsed = JSON.parse(job.log);
-      if (job.operation === "verify")
+      if (job.operation === "doctor") {
+        $("log").hidden = true;
+        const checks = table(["Check", "Status", "Result", "Next step"],
+          parsed.checks.map(c => [c.name, c.status, c.detail, c.next]));
+        checks.classList.add("health-checks");
+        result.append(checks);
+      } else if (job.operation === "configure-plan") {
+        $("log").hidden = true;
+        result.append(table(["Engine","Installed","Selected","Action"],parsed.engines.map(e => [names[e.id],e.installed ? (e.installed.version || "") + " " + e.installed.release : "No record", e.release ? e.version + " " + e.release : "Choose a package",e.change])));
+        for (const note of [...parsed.blockers,...parsed.required_inputs]) result.append(el("p",note));
+      } else if (job.operation === "verify")
         result.append(el("p", names[parsed.component] + " · Package files verified."));
       else
         for (const item of parsed) {
@@ -432,6 +462,10 @@ $("operation").onsubmit = handle(async (e) => {
     body = { operation: $("op").value };
   for (const node of form.elements) {
     if (!node.name || node.disabled) continue;
+    if (node.name.startsWith("select-")) {
+      if (node.value) (body.packages ||= []).push(node.value);
+      continue;
+    }
     body[node.name] =
       node.type === "checkbox"
         ? node.checked
@@ -445,7 +479,7 @@ $("operation").onsubmit = handle(async (e) => {
     await Promise.all([refreshJob(), refreshPage()]);
   };
   if (
-    !(body.operation === "start" && body.engine === "all") && ["install", "install-policy", "setup", "stop", "start", "enable", "disable", "run"].includes(
+    !(body.operation === "start" && body.engine === "all") && ["install", "install-policy", "setup", "stop", "start", "enable", "disable", "run", "offline-install"].includes(
       body.operation,
     )
   ) {

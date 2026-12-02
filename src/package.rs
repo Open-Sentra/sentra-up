@@ -41,11 +41,29 @@ fn bytes(v: &Value) -> Result<Vec<u8>> {
     Ok(serde_json::to_vec(v)?)
 }
 pub fn read_json(p: &Path) -> Result<Value> {
+    Ok(serde_json::from_slice(&read_regular(
+        p,
+        8 * 1024 * 1024 - 1,
+    )?)?)
+}
+pub fn read_regular(p: &Path, limit: u64) -> Result<Vec<u8>> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(p)?;
+    let meta = file.metadata()?;
     ensure!(
-        fs::metadata(p)?.len() < 8 * 1024 * 1024,
-        "oversized metadata"
+        meta.is_file() && meta.len() <= limit,
+        "Expected a size-limited regular file: {}",
+        p.display()
     );
-    Ok(serde_json::from_slice(&fs::read(p)?)?)
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= limit,
+        "Input grew beyond its size limit"
+    );
+    Ok(bytes)
 }
 fn cmd(dir: &Path, program: &str, args: &[&str]) -> Result<String> {
     let res = Command::new(program).args(args).current_dir(dir).output()?;

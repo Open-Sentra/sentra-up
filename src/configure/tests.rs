@@ -12,6 +12,7 @@ fn settings() -> Settings {
         device_session_file: None,
         socb_public_key: None,
         generate_socb_key: true,
+        offline_images: Default::default(),
     }
 }
 

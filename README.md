@@ -242,6 +242,43 @@ In `status all`, check the Cartograph target and all three services. With the de
 | Inspect one engine | `sudo sentra-up status tap` |
 | Stop engines in reverse order for maintenance | `sudo sentra-up stop all` |
 
+## Diagnose an installation and reproduce it on another host
+
+`configure plan` compares the installed release ID and version with the selected workspace package. Use repeated `--package PATH` options when multiple builds are available. Older receipts can supply only the release ID after their workspace copy has been removed. The removal prompt estimates the allocated file space reclaimed by your selection.
+
+| Operator task | Terminal command | Web panel or VS Code |
+| --- | --- | --- |
+| Preview all four engine changes | `sentra-up configure plan --json` | **Preview Engine Changes** |
+| Diagnose a host | `sentra-up doctor` or `sentra-up doctor --admin --json` | **Run Health Checks** on the web or **Run Engine Health Checks** in VS Code |
+| Read logs for operation 42 | `sentra-up logs --operation 42` | Expand the operation on the web or use its VS Code context menu |
+| Save a working set | `sentra-up release-set --output ready-set.json` | **Save a Verified Release Set** |
+| Start the exact builds on another host | `sentra-up configure start --set ready-set.json` | **Start a Saved Release Set** |
+
+Doctor checks the configured capture NIC, TAP rule files, Kafka UI's broker connection, authenticated Kafka metadata, PostgreSQL and readiness for Manager, Physics, TAP and the three Cartograph roles. The JSON report includes `healthy` and a status, observation and next step for each check. Use `--admin` for service-account probes. Logs are the most recent 200 visible system journal messages from the affected units during the operation's time interval. Other activity in the same unit and interval can appear. Use `logs --operation 42 --admin` as the account that started the operation to authorize journal access.
+
+After a successful shared-host readiness check, Sentra Up records the four package IDs, versions, record SHA-256 values and architecture in `/etc/sentra-up/last-ready-set.json`. On a host upgraded from an earlier controller, run **Prepare and Start All** once to capture the package identities. Copy the exported JSON and its four verified package directories into the destination workspace (`sentra-up-output/releases/` for the packages). Use `configure plan --set ready-set.json` to preview. Each package record pins the individual artifact checksums. Exported sets contain no tenant credentials or signing keys.
+
+### Install a disconnected host
+
+On a connected machine of the target architecture, keep the four self-contained packages from the verified set in the workspace. Older packages that depend on a source checkout for configuration templates need a fresh build. The following command uses the system Docker engine, pulls any missing pinned images, downloads and verifies the ICU and JSON extensions for the Physics DuckDB 1.2.2 runtime, then prints the SHA-256 of the completed archive. Select a new output filename for each export.
+
+```bash
+sentra-up offline create --set ready-set.json --output sentra-offline.tar
+```
+
+Transfer the tar archive and deliver its expected checksum through a trusted channel. The kit carries the matching controller (including the VSIX), all four engine packages, the matching DuckDB extensions, and the Kafka, Kafka UI and PostgreSQL/pgvector images. Prepare a same-architecture Linux host with systemd, Docker Engine with Compose, Redis, nftables, iproute2 and curl. Reserve disk space for the archive, temporary extraction and Docker's image store. Run the following from the target workspace, as the operator.
+
+```bash
+read -rp 'Trusted kit SHA-256: ' kit_sha
+printf '%s  %s\n' "$kit_sha" sentra-offline.tar | sha256sum --check --status || exit 1
+tar -xOf sentra-offline.tar sentra-up > ./sentra-up-installer
+chmod 755 ./sentra-up-installer
+sudo ./sentra-up-installer setup
+sentra-up offline install sentra-offline.tar --sha256 "$kit_sha"
+```
+
+For an existing controller, use `setup --upgrade` with the matching bundled executable. The installer verifies the complete archive and the per-file inventory before importing images or packages. It then asks for the capture interface, tenant, Manager profile and trust key on the destination. The local Manager profile operates without an external authority. Compose uses the imported image IDs through local tags with `pull_policy: never`. On the web and in VS Code, use **Create Offline Kit** and **Install Offline Kit** after controller setup.
+
 ## Troubleshooting
 
 | Symptom | First check |

@@ -196,6 +196,13 @@ pub fn setup(root: &Path, upgrade: bool) -> Result<()> {
         publish(&root, entries)
             .context("controller setup (use setup --upgrade for a previous installation)")?;
     }
+    for e in crate::catalog::ENGINES {
+        let file = destination(&root, &receipt(e))?;
+        if file.try_exists()? {
+            let old: Receipt = serde_json::from_slice(&fs::read(file)?)?;
+            crate::release_set::publish_installed(&root, e.id, &old.release_id, None)?;
+        }
+    }
     if !have_alias {
         std::os::unix::fs::symlink("sentra-up", &alias)?;
     }
@@ -347,6 +354,7 @@ pub(crate) struct EngineInstall {
     receipt: Publication,
     upgrade_from: Option<String>,
     release_id: String,
+    pin: crate::release_set::Pin,
     marker: Option<Publication>,
 }
 
@@ -456,6 +464,7 @@ pub(crate) fn prepare_engine(
         receipt,
         upgrade_from,
         release_id: v.id.clone(),
+        pin: crate::release_set::pin(pkg, v)?,
         marker,
     })
 }
@@ -509,6 +518,7 @@ impl EngineInstall {
             install_config(root, e, data)?;
         }
         self.receipt.commit(root)?;
+        crate::release_set::publish_installed(root, e.id, &self.release_id, Some(&self.pin))?;
         if self.marker.is_some() {
             let marker = destination(root, &pending(e))?;
             fs::remove_file(&marker)?;

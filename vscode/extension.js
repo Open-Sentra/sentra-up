@@ -197,11 +197,64 @@ function activate(context) {
   }));
   register('refresh', refresh);
   register('guide', () => vscode.env.openExternal(vscode.Uri.parse(guide)));
-  async function workspaceTask(args, title) {
+  async function workspaceRoot() {
     requireHost();
-    const root = roots.length === 1 ? roots[0].root : await pick(roots.map(g => ({ label: g.root, value: g.root })), 'Select the source workspace');
+    return roots.length === 1 ? roots[0].root : pick(roots.map(g => ({ label: g.root, value: g.root })), 'Select the source workspace');
+  }
+  async function workspaceTask(args, title) {
+    const root = await workspaceRoot();
     if (root) { try { await adminTask(root, args, title); } finally { await refresh(); } }
   }
+  register('doctor', () => workspaceTask(['doctor','--admin'], 'Run Engine Health Checks'));
+  register('preview', async () => {
+    const root = await workspaceRoot();
+    if (!root) return;
+    const args = ['configure', 'plan', '--json'];
+    const plan = await query(root, args);
+    const packages = plan.engines.some(e => e.candidates.length > 1) ? await query(root, ['packages']) : [];
+    for (const engine of plan.engines.filter(e => e.candidates.length > 1)) {
+      const proposals = engine.candidates.map(file => ({
+        label: packages.find(p => p.path === file)?.version || 'Unknown version',
+        description: path.basename(file), detail: file, value: file
+      }));
+      const selected = await pick(proposals, 'Preview package for ' + engine.id);
+      if (!selected) return;
+      args.push('--package', selected);
+    }
+    await showJson(args.length === 3 ? plan : await query(root, args));
+  });
+  register('logs', async item => {
+    const t = await target(item,'operation');
+    if (!t) return;
+    const args = ['logs','--operation',String(t.id)];
+    const report = await query(t.root,[...args,'--json']);
+    if (report.restricted && await vscode.window.showInformationMessage(report.note,'Read with Administrator Access') === 'Read with Administrator Access') {
+      await adminTask(t.root,[...args,'--admin'],'Read Service Logs');
+    } else await showJson(report);
+  });
+  async function chooseFile(label) {
+    return (await vscode.window.showOpenDialog({canSelectMany:false,canSelectFiles:true,canSelectFolders:false,openLabel:label}))?.[0]?.fsPath;
+  }
+  register('saveSet', async () => {
+    const dest = await vscode.window.showSaveDialog({saveLabel:'Save Verified Release Set',filters:{JSON:['json']}});
+    if (dest) await workspaceTask(['release-set','--output',dest.fsPath], 'Save Verified Release Set');
+  });
+  register('startSet', async () => {
+    const set = await chooseFile('Select Verified Release Set');
+    if (set) await workspaceTask(['configure','start','--set',set], 'Start Verified Release Set');
+  });
+  register('createKit', async () => {
+    const set = await chooseFile('Select Verified Release Set');
+    if (!set) return;
+    const dest = await vscode.window.showSaveDialog({saveLabel:'Create Offline Kit',filters:{Tar:['tar']}});
+    if (dest) await workspaceTask(['offline','create','--set',set,'--output',dest.fsPath], 'Create Offline Kit');
+  });
+  register('installKit', async () => {
+    const kit = await chooseFile('Select Offline Kit');
+    if (!kit) return;
+    const hash = await vscode.window.showInputBox({title:'Trusted SHA-256 of the offline kit',validateInput:v=>/^[0-9a-f]{64}$/.test(v)?null:'Enter 64 lowercase hexadecimal characters.'});
+    if (hash) await workspaceTask(['offline','install',kit,'--sha256',hash], 'Install Offline Kit');
+  });
   register('configure', () => workspaceTask(['configure', 'start'], 'Prepare and Start All'));
   register('removeAllPackages', () => workspaceTask(['remove-package', 'all'], 'Remove All Prepared Packages'));
   register('console', async () => {

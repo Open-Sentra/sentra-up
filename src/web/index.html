@@ -431,6 +431,15 @@ package=$(sentra-up --source-root . build tap --version 0.1.0) &amp;&amp; sentra
                 </p>
               </section>
               <section>
+                <h3>Diagnose or reproduce an installation</h3>
+                <p>In Operations, choose <strong>Preview engine changes</strong> to compare builds, or <strong>Run health checks</strong> to inspect host dependencies and readiness. Expand a failed history entry for the related service logs. Protected checks and journal entries can request administrator access.</p>
+                <p>After a successful startup, use <strong>Save a verified release set</strong> to export the four package identities. On another machine with the same packages, choose <strong>Start a saved release set</strong>. For disconnected hosts, create an offline kit on a connected host and install it using the producer's SHA-256. The destination supplies its own interface, tenant and trust key.</p>
+                <pre><code>sentra-up doctor --admin
+sentra-up logs --operation 42
+sentra-up release-set --output ready-set.json
+sentra-up offline create --set ready-set.json --output sentra-offline.tar</code></pre>
+              </section>
+              <section>
                 <h3>Check an installed engine</h3>
                 <p>
                   <code>services</code> shows live unit states. The following example starts an installed and configured Control Plane. Commands that access the management socket require administrator privileges.

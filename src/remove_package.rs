@@ -69,6 +69,7 @@ pub(super) fn run(out: &Path, requested: Option<&str>, yes: bool, dry_run: bool)
     let root = fd_path(&parent);
     let display_root = console::terminal::field(releases.display());
     let mut packages = Vec::with_capacity(selected.len());
+    let mut allocated = 0u64;
     for row in selected {
         let id = row["id"].as_str().context("Missing package ID")?;
         ensure!(
@@ -84,9 +85,19 @@ pub(super) fn run(out: &Path, requested: Option<&str>, yes: bool, dry_run: bool)
         })?;
         let verified =
             package::verify(&path).with_context(|| format!("Could not verify {label}"))?;
+        for name in &verified.files {
+            let meta = fs::symlink_metadata(path.join(name))?;
+            if meta.nlink() == 1 {
+                allocated += meta.blocks() * 512;
+            }
+        }
         packages.push((verified, lock));
     }
 
+    println!(
+        "Workspace file space to reclaim (estimated): {allocated} bytes ({:.1} MiB).",
+        allocated as f64 / 1_048_576.0
+    );
     let prompt = if all {
         println!("Prepared packages in {display_root}:");
         for row in selected {

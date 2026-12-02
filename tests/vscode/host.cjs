@@ -14,5 +14,12 @@ exports.run = async () => {
   await vscode.commands.executeCommand('sentraUp.operation');
   const log = JSON.parse(vscode.window.activeTextEditor.document.getText());
   assert.match(JSON.stringify(log), /"channel":"vscode"/);
-  console.log('Installed Sentra Up extension activated, inspected Physics and read its IDE operation.');
+  await vscode.commands.executeCommand('sentraUp.logs');
+  const journal = JSON.parse(vscode.window.activeTextEditor.document.getText());
+  assert.deepEqual(journal.units, []);
+  await vscode.commands.executeCommand('sentraUp.preview');
+  const preview = JSON.parse(vscode.window.activeTextEditor.document.getText());
+  assert.equal(preview.engines.length, 4);
+  assert.ok(preview.engines.every(e => typeof e.change === 'string'));
+  console.log('Installed Sentra Up extension inspected Physics, previewed the host and read an operation and its journal.');
 };

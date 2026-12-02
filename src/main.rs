@@ -7,8 +7,11 @@ mod console;
 mod export;
 mod github;
 mod host;
+mod logs;
 mod monitor;
+mod offline;
 mod package;
+mod release_set;
 mod remove_package;
 mod service;
 mod update;
@@ -45,6 +48,34 @@ struct Cli {
 enum Cmd {
     /// Plan or apply a shared-host engine installation
     Configure(configure::Options),
+    /// Diagnose host dependencies and engine readiness
+    Doctor {
+        #[arg(long)]
+        json: bool,
+        /// Run protected checks as their service accounts
+        #[arg(long)]
+        admin: bool,
+    },
+    /// Read service journal entries during a recorded operation
+    Logs {
+        #[arg(long)]
+        operation: i64,
+        #[arg(long)]
+        json: bool,
+        /// Read protected journal entries with administrator authorization
+        #[arg(long)]
+        admin: bool,
+    },
+    /// Export the last set of engine packages that passed shared-host readiness
+    ReleaseSet {
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Create or install a self-contained offline kit
+    Offline {
+        #[command(subcommand)]
+        action: offline::Action,
+    },
     /// Check for or install a newer official Sentra Up release
     Update {
         #[arg(value_enum, default_value = "check")]
@@ -253,6 +284,8 @@ impl Cmd {
                 | Self::Github { .. }
                 | Self::License { .. }
                 | Self::Overview
+                | Self::Doctor { .. }
+                | Self::Logs { .. }
                 | Self::Services
                 | Self::Packages
                 | Self::InstalledRelease { .. }
@@ -322,6 +355,22 @@ fn execute(cli: &Cli) -> Result<()> {
         return console::open(cli);
     };
     match cmd {
+        Cmd::Doctor { json, admin } => configure::doctor(*admin, *json)?,
+        Cmd::Logs {
+            operation,
+            json,
+            admin,
+        } => logs::show(*operation, *json, *admin)?,
+        Cmd::ReleaseSet { output } => {
+            let set = release_set::ReleaseSet::read(Path::new(release_set::LAST_READY))
+                .context("Run configure start successfully before exporting a release set")?;
+            release_set::write(output, &set, false)?;
+            println!(
+                "Saved release set to {}",
+                console::terminal::field(output.display())
+            );
+        }
+        Cmd::Offline { action } => offline::run(cli, action)?,
         Cmd::Update {
             action,
             expected_version,

@@ -1,9 +1,12 @@
 //! Shared-host first boot. Discovery and prompts run as the operator. Only the
 //! installed controller writes system files, after reconstructing the approved plan.
+mod doctor;
 mod install;
 mod render;
+use crate::release_set::{self, ReleaseSet};
 use crate::{acquire, catalog, console, host, package, service, Cli};
 use anyhow::{ensure, Context, Result};
+pub use doctor::doctor;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -43,6 +46,12 @@ pub struct Options {
     /// Select an exact prepared package (repeat for multiple engines)
     #[arg(long = "package")]
     pub packages: Vec<PathBuf>,
+    /// Pin all four workspace packages to a saved readiness manifest
+    #[arg(long, conflicts_with = "packages")]
+    pub set: Option<PathBuf>,
+    /// Verified local Docker image IDs from an imported offline kit
+    #[arg(long, hide = true)]
+    pub offline_images: Option<PathBuf>,
     #[arg(long, conflicts_with = "generate_socb_key")]
     pub socb_public_key: Option<PathBuf>,
     #[arg(long)]
@@ -74,6 +83,8 @@ struct Settings {
     device_session_file: Option<PathBuf>,
     socb_public_key: Option<PathBuf>,
     generate_socb_key: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    offline_images: BTreeMap<String, String>,
 }
 #[derive(Serialize)]
 struct EngineReport {
@@ -82,6 +93,9 @@ struct EngineReport {
     release: Option<String>,
     record_sha256: Option<String>,
     candidates: Vec<PathBuf>,
+    installed: Option<release_set::Installed>,
+    version: Option<String>,
+    change: &'static str,
     service: String,
     config: String,
     configured: Option<bool>,
@@ -148,8 +162,16 @@ fn network() -> Result<(Vec<String>, String, Option<Ipv4Addr>)> {
     let route = routes
         .iter()
         .min_by_key(|r| r["metric"].as_u64().unwrap_or(0));
+    // A disconnected sensor can have a capture NIC without a default route.
+    let mut physical = links
+        .iter()
+        .filter_map(|l| l["ifname"].as_str())
+        .filter(|n| Path::new("/sys/class/net").join(n).join("device").is_dir());
+    let first = physical.next();
+    let single = first.filter(|_| physical.next().is_none());
     let nic = route
         .and_then(|r| r["dev"].as_str())
+        .or(single)
         .unwrap_or("")
         .to_string();
     let ip = route
@@ -186,7 +208,7 @@ fn ports(offset: u16) -> BTreeMap<&'static str, u16> {
     .into()
 }
 fn selection(cli: &Cli, o: &Options) -> Result<Preview> {
-    let old = read_settings()?;
+    let mut old = read_settings()?;
     let (interfaces, nic, address) = network()?;
     let uid = o
         .uid
@@ -226,8 +248,20 @@ fn selection(cli: &Cli, o: &Options) -> Result<Preview> {
         device_session_file: None,
         socb_public_key: None,
         generate_socb_key: false,
+        offline_images: Default::default(),
     });
     s.uid = uid;
+    if let Some(path) = &o.offline_images {
+        let images = crate::offline::read_images(path)?;
+        if let Some(previous) = old.as_mut() {
+            ensure!(
+                previous.offline_images.is_empty() || previous.offline_images == images,
+                "Existing offline image selection differs"
+            );
+            previous.offline_images = images.clone();
+        }
+        s.offline_images = images;
+    }
     macro_rules! opt {
         ($field:ident) => {
             if o.$field.is_some() {
@@ -330,7 +364,16 @@ fn selection(cli: &Cli, o: &Options) -> Result<Preview> {
         .filter_map(|e| e.ok().map(|e| e.path()))
         .collect::<Vec<_>>();
     let mut selected = Vec::new();
-    for path in &o.packages {
+    let pinned = o.set.as_deref().map(ReleaseSet::read).transpose()?;
+    let choices = if let Some(set) = &pinned {
+        set.engines
+            .values()
+            .map(|pin| out.join("releases").join(&pin.release))
+            .collect()
+    } else {
+        o.packages.clone()
+    };
+    for path in &choices {
         match path.canonicalize() {
             Ok(path)
                 if path.is_dir()
@@ -375,7 +418,10 @@ fn selection(cli: &Cli, o: &Options) -> Result<Preview> {
                 candidates.len()
             ));
         }
-        let pkg = candidates.first().and_then(|p| p.canonicalize().ok());
+        let pkg = (candidates.len() == 1)
+            .then(|| candidates[0])
+            .and_then(|p| p.canonicalize().ok());
+        let mut version = None;
         let mut release = None;
         let mut record_sha256 = None;
         if let Some(p) = &pkg {
@@ -386,7 +432,21 @@ fn selection(cli: &Cli, o: &Options) -> Result<Preview> {
                         "Invalid native package for {}",
                         e.id
                     );
-                    record_sha256 = Some(record_hash(p)?);
+                    ensure!(
+                        package::architecture(&p.join(&v.binary_path))? == std::env::consts::ARCH,
+                        "Incompatible package architecture for {}",
+                        e.id
+                    );
+                    let identity = release_set::pin(p, &v)?;
+                    if let Some(set) = &pinned {
+                        ensure!(
+                            set.engines.get(e.id) == Some(&identity),
+                            "Release set mismatch for {}",
+                            e.id
+                        );
+                    }
+                    record_sha256 = Some(identity.record_sha256);
+                    version = Some(identity.version);
                     release = Some(v.id);
                     if e.id == "tap" {
                         match host::TapRules::preview(Path::new("/"), p, e) {
@@ -420,9 +480,32 @@ fn selection(cli: &Cli, o: &Options) -> Result<Preview> {
             .filter(|f| file_status(f) == Some(false))
             .map(|p| p.to_string())
             .collect();
+        let mut installed = release_set::installed(Path::new("/"), e.id)?;
+        if let Some(old) = installed.as_mut().filter(|old| old.version.is_none()) {
+            let path = out.join("releases").join(&old.release);
+            if let Ok(v) = package::verify(&path) {
+                old.version = Some(release_set::pin(&path, &v)?.version);
+            }
+        }
+        let change = match (&installed, &release) {
+            (_, None) => "select a package",
+            (Some(old), Some(new)) if old.release == *new => "reuse installed release",
+            (Some(_), Some(_)) => {
+                if o.action == Action::Apply {
+                    "replace; leave stopped"
+                } else {
+                    "replace before start"
+                }
+            }
+            (None, Some(_)) if load == "loaded" => "check existing installation",
+            _ => "install",
+        };
         engines.push(EngineReport {
             id: e.id.into(),
             package: pkg,
+            installed,
+            version,
+            change,
             record_sha256,
             candidates: candidates.into_iter().cloned().collect(),
             release,
@@ -491,6 +574,24 @@ fn show(p: &Preview) {
         p.settings.tenant
     );
     for e in &p.engines {
+        let previous = e
+            .installed
+            .as_ref()
+            .map(|p| {
+                format!(
+                    "{} ({})",
+                    p.version.as_deref().unwrap_or("version unknown"),
+                    p.release
+                )
+            })
+            .unwrap_or_else(|| "no recorded release".into());
+        println!(
+            "  {}: {} -> {} [{}]",
+            e.id,
+            previous,
+            e.version.as_deref().unwrap_or("undecided"),
+            e.change
+        );
         println!(
             "  {:14} {:12} {}  {}",
             e.id,
@@ -530,6 +631,9 @@ fn show(p: &Preview) {
         "Distribution Redis: {} | Docker Compose: {}",
         p.distribution_redis, p.docker
     );
+    for (source, id) in &p.settings.offline_images {
+        println!("Local Docker image: {source} -> {id} (offline)");
+    }
     println!("Ports: {:?}", p.ports);
     for line in p.steps.iter().copied().chain(
         p.blockers
@@ -559,12 +663,17 @@ fn digest(p: &Preview) -> Result<String> {
             p.ports,
             p.engines
                 .iter()
-                .map(|e| (&e.package, &e.release, &e.record_sha256))
+                .map(|e| (
+                    &e.package,
+                    &e.release,
+                    &e.record_sha256,
+                    e.installed.as_ref().map(|i| &i.release)
+                ))
                 .collect::<Vec<_>>()
         ]))?)
     ))
 }
-fn elevate(cli: &Cli, p: &Preview, action: Action) -> Result<()> {
+fn elevate(cli: &Cli, p: &Preview, o: &Options) -> Result<()> {
     let s = &p.settings;
     let mut c = console::native_command(true, crate::web::jobs::is_web_get())?;
     c.arg("--source-root").arg(acquire::source_dir(cli)?);
@@ -573,7 +682,7 @@ fn elevate(cli: &Cli, p: &Preview, action: Action) -> Result<()> {
     }
     c.args([
         "configure",
-        if action == Action::Start {
+        if o.action == Action::Start {
             "start"
         } else {
             "apply"
@@ -588,8 +697,15 @@ fn elevate(cli: &Cli, p: &Preview, action: Action) -> Result<()> {
         "--uid",
         &s.uid.to_string(),
     ]);
-    for e in &p.engines {
-        c.arg("--package").arg(e.package.as_ref().unwrap());
+    if let Some(set) = &o.set {
+        c.arg("--set").arg(set.canonicalize()?);
+    } else {
+        for e in &p.engines {
+            c.arg("--package").arg(e.package.as_ref().unwrap());
+        }
+    }
+    if let Some(images) = &o.offline_images {
+        c.arg("--offline-images").arg(images.canonicalize()?);
     }
     if s.generate_socb_key {
         c.arg("--generate-socb-key");
@@ -623,6 +739,13 @@ pub fn run(cli: &Cli, opts: &Options) -> Result<()> {
         };
     }
     if !o.yes {
+        if o.set.is_some() {
+            ensure!(
+                p.engines.iter().all(|e| e.release.is_some()),
+                "{}",
+                p.blockers.join("\n")
+            );
+        }
         show(&p);
         for e in &p.engines {
             if e.candidates.len() != 1 {
@@ -728,15 +851,15 @@ pub fn run(cli: &Cli, opts: &Options) -> Result<()> {
         return Ok(());
     }
     if unsafe { libc::geteuid() } != 0 {
-        return elevate(cli, &p, o.action);
+        return elevate(cli, &p, &o);
     }
-    if let Some(hash) = o.approved {
+    if let Some(ref hash) = o.approved {
         ensure!(
-            hash == digest(&p)?,
+            hash == &digest(&p)?,
             "The host or selected packages changed. Review the plan again."
         );
     }
-    install::apply(cli, &p, o.action)?;
+    install::apply(cli, &p, &o)?;
     println!("Kafka UI: http://127.0.0.1:{}", p.ports["kafka_ui"]);
     Ok(())
 }
@@ -754,9 +877,10 @@ pub fn start(cli: &Cli) -> Result<()> {
             }))
     {
         if unsafe { libc::geteuid() } == 0 {
-            service::client("start", "all")?;
             if let Some(s) = read_settings()? {
-                install::readiness(&s)?;
+                install::start_installed(&s)?;
+            } else {
+                service::client("start", "all")?;
             }
             return Ok(());
         }

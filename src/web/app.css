@@ -427,6 +427,12 @@ progress::-moz-progress-bar {
   overflow: auto;
   max-width: 100%;
 }
+.health-checks td:first-child {
+  min-width: 10rem;
+}
+.health-checks td:nth-child(2) {
+  white-space: nowrap;
+}
 table {
   border-collapse: collapse;
   width: 100%;
@@ -507,6 +513,9 @@ tbody tr:nth-child(even) {
   grid-template-columns: minmax(17rem, 0.78fr) minmax(0, 1.4fr);
   gap: 1rem;
   align-items: start;
+}
+.operation-layout > div {
+  min-width: 0;
 }
 label {
   display: block;
@@ -755,7 +764,7 @@ dd {
     min-height: calc(100dvh - var(--top));
   }
   .operation-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .topbar {
     padding: 0 0.75rem;

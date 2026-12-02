@@ -143,6 +143,11 @@ def exercise(cli, lab, live):
         assert {u["unit"] for u in units} >= {"sentra-up.socket", "sentra-redis.service"}
         assert len(state["inventory"]) >= 4
         assert next(g["group"] for g in state["guides"] if g["id"] == "configure") == "Service"
+        panel.start("configure-plan")
+        preview = json.loads(panel.wait()["log"])
+        assert all("change" in e and "installed" in e and "version" in e for e in preview["engines"])
+        panel.start("doctor")
+        assert "checks" in json.loads(panel.wait()["log"])
         panel.start("configure")
         waiting = panel.wait(prompt=True)
         assert "Capture interface" in waiting["prompt"]["text"] or "package" in waiting["prompt"]["text"]
@@ -155,6 +160,7 @@ def exercise(cli, lab, live):
         panel.call("browse", {"path": str(lab / "no-such-folder")}, 400)
         subprocess.run([cli, "plan", "tap"], check=True, stdout=subprocess.DEVNULL)
         cli_op = panel.call("operations", {})[0]
+        assert panel.call("logs", {"id": cli_op["id"]})["units"] == []
         assert (cli_op["target"], cli_op["status"], cli_op["channel"]) == ("tap", "done", "cli")
         # Leave while a web action is waiting for input, then finish it using
         # the same HTTP session. All subsequent jobs run without this console.

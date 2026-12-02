@@ -23,6 +23,13 @@
       { "id": "sentraUp.operations", "name": "Recent Operations", "when": "sentraUp.workspace" }
     ] },
     "commands": [
+      { "command": "sentraUp.doctor", "title": "Run Engine Health Checks", "category": "Sentra Up" },
+      { "command": "sentraUp.preview", "title": "Preview Engine Changes", "category": "Sentra Up" },
+      { "command": "sentraUp.logs", "title": "Show Service Logs for Operation", "category": "Sentra Up" },
+      { "command": "sentraUp.saveSet", "title": "Save Verified Release Set", "category": "Sentra Up" },
+      { "command": "sentraUp.startSet", "title": "Start Verified Release Set", "category": "Sentra Up" },
+      { "command": "sentraUp.createKit", "title": "Create Offline Kit", "category": "Sentra Up" },
+      { "command": "sentraUp.installKit", "title": "Install Offline Kit", "category": "Sentra Up" },
       { "command": "sentraUp.configure", "title": "Prepare and Start All", "category": "Sentra Up", "icon": "$(play-circle)" },
       { "command": "sentraUp.refresh", "title": "Refresh", "category": "Sentra Up", "icon": "$(refresh)" },
       { "command": "sentraUp.console", "title": "Open Sentra Up Console", "category": "Sentra Up", "icon": "$(terminal)" },
@@ -39,6 +46,13 @@
     ],
     "menus": {
       "commandPalette": [
+        { "command": "sentraUp.doctor", "when": "sentraUp.workspace && sentraUp.ready" },
+        { "command": "sentraUp.preview", "when": "sentraUp.workspace && sentraUp.ready" },
+        { "command": "sentraUp.logs", "when": "sentraUp.workspace && sentraUp.ready" },
+        { "command": "sentraUp.saveSet", "when": "sentraUp.workspace && sentraUp.ready" },
+        { "command": "sentraUp.startSet", "when": "sentraUp.workspace && sentraUp.ready" },
+        { "command": "sentraUp.createKit", "when": "sentraUp.workspace && sentraUp.ready" },
+        { "command": "sentraUp.installKit", "when": "sentraUp.workspace && sentraUp.ready" },
         { "command": "sentraUp.removePackage", "when": "sentraUp.workspace && sentraUp.ready" },
         { "command": "sentraUp.removeAllPackages", "when": "sentraUp.workspace && sentraUp.ready" },
         { "command": "sentraUp.configure", "when": "sentraUp.workspace && sentraUp.ready" },
@@ -84,12 +98,19 @@
         }
       ],
       "view/title": [
+        { "command": "sentraUp.doctor", "when": "view == sentraUp.engines && sentraUp.ready", "group": "3_tools" },
+        { "command": "sentraUp.preview", "when": "view == sentraUp.engines && sentraUp.ready", "group": "3_tools" },
+        { "command": "sentraUp.saveSet", "when": "view == sentraUp.packages && sentraUp.ready", "group": "3_tools" },
+        { "command": "sentraUp.startSet", "when": "view == sentraUp.engines && sentraUp.ready", "group": "3_tools" },
+        { "command": "sentraUp.createKit", "when": "view == sentraUp.packages && sentraUp.ready", "group": "3_tools" },
+        { "command": "sentraUp.installKit", "when": "view == sentraUp.packages && sentraUp.ready", "group": "3_tools" },
         { "command": "sentraUp.removeAllPackages", "when": "view == sentraUp.packages && sentraUp.ready", "group": "2_package" },
         { "command": "sentraUp.configure", "when": "view == sentraUp.engines && sentraUp.ready", "group": "navigation" },
         { "command": "sentraUp.refresh", "when": "view == sentraUp.engines", "group": "navigation" },
         { "command": "sentraUp.console", "when": "view == sentraUp.engines && sentraUp.ready", "group": "navigation" }
       ],
       "view/item/context": [
+        { "command": "sentraUp.logs", "when": "viewItem == sentraUp.operation", "group": "1_operation" },
         { "command": "sentraUp.prepare", "when": "viewItem == sentraUp.engine", "group": "1_engine" },
         { "command": "sentraUp.plan", "when": "viewItem == sentraUp.engine", "group": "1_engine" },
         { "command": "sentraUp.start", "when": "viewItem == sentraUp.engine", "group": "2_service" },

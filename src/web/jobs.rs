@@ -112,7 +112,13 @@ impl Jobs {
             }
             let prompts = if matches!(
                 form.operation.as_str(),
-                "get" | "configure" | "remove-package"
+                "get"
+                    | "configure"
+                    | "configure-set"
+                    | "offline-create"
+                    | "offline-install"
+                    | "doctor"
+                    | "remove-package"
             ) || matches!(&cmd, crate::Cmd::Start { component } if component == "all")
             {
                 let dir = tempfile::Builder::new()
