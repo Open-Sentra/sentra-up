@@ -1,0 +1,69 @@
+name: Native Linux
+"on":
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64 }
+          - { runner: ubuntu-24.04-arm, arch: aarch64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - run: python3 tests/update.py target/release/sentra-up
+      - name: Prepare appliance binary directories on the disposable hosted runner
+        run: |
+          for dir in /usr /usr/local /usr/local/bin /usr/share /usr/lib /usr/lib/sysusers.d /usr/lib/tmpfiles.d /var /var/lib /etc /etc/systemd /etc/systemd/system; do
+            if [[ -d "$dir" ]]; then
+              stat -c '%a %U:%G %n' "$dir"
+              sudo chown root:root "$dir"
+              sudo chmod go-w "$dir"
+            fi
+          done
+      - run: tests/native.sh target/release/sentra-up --disposable-systemd
+      - name: Stage tested controller
+        run: |
+          mkdir dist
+          cp target/release/sentra-up "dist/sentra-up-linux-${{ matrix.arch }}"
+          target/release/sentra-up --version > "dist/version-${{ matrix.arch }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: controller-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+  publish:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'Open-Sentra/sentra-up'
+    needs: linux
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-${{ github.sha }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: controller-*
+          merge-multiple: true
+          path: dist
+      - name: Publish verified binaries and release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/publish.py dist

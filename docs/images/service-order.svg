@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="245" viewBox="0 0 880 245" role="img" aria-labelledby="title desc" font-family="Arial, sans-serif">
+  <title id="title">Startup order and supporting units for the four engines</title>
+  <desc id="desc">start all calls systemd for Manager, Physics, TAP and Cartograph in that order. Physics depends on its Redis unit. The Cartograph target includes serve, ingest and worker units. stop all stops the engines in reverse order.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 10 5 0 10Z" fill="#b7ddc5"/>
+    </marker>
+  </defs>
+  <rect width="880" height="245" rx="12" fill="#172b25"/>
+  <text x="24" y="38" fill="#e3eee8" font-size="18" font-weight="bold">start all</text>
+  <text x="94" y="38" fill="#c4d6cb" font-size="17">/  systemd startup order</text>
+  <g stroke="#b7ddc5" stroke-width="2.5" marker-end="url(#arrow)">
+    <path d="M191 102H230"/>
+    <path d="M402 102H441"/>
+    <path d="M613 102H652"/>
+  </g>
+  <g fill="#f1f6f2">
+    <rect x="24" y="70" width="167" height="64" rx="7"/>
+    <rect x="235" y="70" width="167" height="64" rx="7"/>
+    <rect x="446" y="70" width="167" height="64" rx="7"/>
+    <rect x="657" y="70" width="199" height="64" rx="7"/>
+  </g>
+  <g text-anchor="middle" fill="#19352b" font-size="22" font-weight="bold">
+    <text x="107.5" y="110">Manager</text>
+    <text x="318.5" y="110">Physics</text>
+    <text x="529.5" y="110">TAP</text>
+    <text x="756.5" y="110">Cartograph</text>
+  </g>
+  <g fill="none" stroke="#93b49f" stroke-width="2">
+    <path d="M254 134V175H271"/>
+    <path d="M676 134V175H693"/>
+  </g>
+  <g fill="#e7efe9" font-size="18">
+    <text x="278" y="181">sentra-redis</text>
+    <text x="700" y="181">serve · ingest</text>
+    <text x="700" y="205">worker</text>
+  </g>
+</svg>

@@ -1,0 +1,472 @@
+mod acquire;
+mod activity;
+mod archive;
+mod catalog;
+mod console;
+mod export;
+mod github;
+mod host;
+mod monitor;
+mod package;
+mod service;
+mod update;
+mod web;
+
+use anyhow::{ensure, Context, Result};
+use catalog::selection;
+use clap::{Parser, Subcommand};
+use std::{
+    env, fs,
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Command, ExitCode},
+};
+
+#[derive(Parser)]
+#[command(
+    version = env!("SENTRAUP_VERSION"),
+    about = "Build Sentra engines and control their native Linux services"
+)]
+struct Cli {
+    /// Directory containing the engine Git checkouts (default: current directory or its parent)
+    #[arg(long, global = true)]
+    source_root: Option<PathBuf>,
+    /// Directory containing plans and releases
+    #[arg(long, global = true)]
+    output_root: Option<PathBuf>,
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+}
+#[derive(Subcommand, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum Cmd {
+    /// Check for or install a newer official Sentra Up release
+    Update {
+        #[arg(value_enum, default_value = "check")]
+        action: update::Action,
+        #[arg(long, hide = true)]
+        expected_version: Option<String>,
+    },
+    /// Show host metrics, engine services and recent operations
+    Overview,
+    /// Show current systemd unit states
+    Services,
+    /// List prepared packages and their versions
+    Packages,
+    /// Show operation history or details for one operation
+    Operations {
+        id: Option<i64>,
+        #[arg(long)]
+        before: Option<i64>,
+    },
+    /// Read the activity log or export it as CSV or JSON
+    Activity {
+        #[arg(long, default_value = "")]
+        actor: String,
+        #[arg(long)]
+        operation: Option<i64>,
+        #[arg(long, default_value = "json")]
+        format: String,
+        #[arg(long)]
+        output: Option<PathBuf>,
+        #[arg(long)]
+        before: Option<i64>,
+    },
+    /// List local files and directories
+    Browse {
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+    },
+    /// Explain how operations work
+    Explain {
+        operation: Option<String>,
+    },
+    /// Open the interactive Sentra console
+    Console,
+    #[command(hide = true)]
+    WebWorker,
+    /// Download engine releases or clone sources, then offer to install
+    Get {
+        #[arg(default_value = "all")]
+        component: String,
+        #[arg(long, value_enum)]
+        from: Option<acquire::Source>,
+        #[arg(long, default_value = "/")]
+        root: PathBuf,
+    },
+    /// Package a verified native build as a GitHub Release asset
+    Pack {
+        package: PathBuf,
+        #[arg(long, default_value = ".")]
+        output: PathBuf,
+    },
+    /// Open the Open-Sentra organization in a browser
+    Github {
+        /// Print the URL only
+        #[arg(long)]
+        url: bool,
+    },
+    /// Show the project license
+    License {
+        #[arg(long)]
+        full: bool,
+    },
+    /// Show binary paths, upstream service assets and host inputs without a checkout
+    Plan {
+        #[arg(default_value = "all")]
+        component: String,
+    },
+    /// Show selected commits, Cargo targets, service units and host requirements
+    Inspect {
+        component: String,
+    },
+    /// Build as the calling user. --service runs the same build as a systemd user service
+    Build {
+        component: String,
+        #[arg(long)]
+        version: String,
+        #[arg(long)]
+        service: bool,
+    },
+    /// Create an unsigned native release-manifest v2 candidate for a sentractl signer
+    ExportV2 {
+        package: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+        /// Public identifier of the operator's release verification key
+        #[arg(long)]
+        key_id: String,
+    },
+    /// Install the upstream loopback policy and protected-unit drop-ins on an offline or fresh appliance
+    InstallPolicy {
+        package: PathBuf,
+        #[arg(long, default_value = "/")]
+        root: PathBuf,
+    },
+    /// Render the upstream local Manager config for a numeric Unix UID
+    ManagerConfig {
+        package: PathBuf,
+        #[arg(long)]
+        uid: u32,
+    },
+    Verify {
+        package: PathBuf,
+    },
+    /// Install engine service files. --prefix only stages a verified release
+    Install {
+        package: PathBuf,
+        #[arg(long, conflicts_with = "prefix", default_value = "/")]
+        root: PathBuf,
+        #[arg(long)]
+        prefix: Option<PathBuf>,
+        /// Provision this operator-supplied config for the engine service account
+        #[arg(long, conflicts_with = "prefix")]
+        config: Option<PathBuf>,
+    },
+    /// Install this executable and enable its administration service
+    Setup {
+        /// Replace a previously installed controller executable
+        #[arg(long)]
+        upgrade: bool,
+        #[arg(long, default_value = "/")]
+        root: PathBuf,
+    },
+    /// Server entry point for sentra-up.service
+    Serve,
+    /// Start an installed component or all four
+    Start {
+        #[arg(default_value = "all")]
+        component: String,
+    },
+    Stop {
+        #[arg(default_value = "all")]
+        component: String,
+    },
+    Status {
+        #[arg(default_value = "all")]
+        component: String,
+    },
+    /// Enable engine units at boot
+    Enable {
+        #[arg(default_value = "all")]
+        component: String,
+    },
+    Disable {
+        #[arg(default_value = "all")]
+        component: String,
+    },
+    /// Execute a verified release in the foreground
+    Run {
+        package: PathBuf,
+        #[arg(last = true)]
+        #[serde(skip)]
+        args: Vec<std::ffi::OsString>,
+    },
+}
+impl Cmd {
+    fn tracked(&self) -> bool {
+        !matches!(
+            self,
+            Self::Console
+                | Self::WebWorker
+                | Self::Serve
+                | Self::Update { .. }
+                | Self::Github { .. }
+                | Self::License { .. }
+                | Self::Overview
+                | Self::Services
+                | Self::Packages
+                | Self::Operations { .. }
+                | Self::Activity { .. }
+                | Self::Explain { .. }
+                | Self::Browse { .. }
+        )
+    }
+}
+fn print_json(value: &impl serde::Serialize) -> Result<()> {
+    println!(
+        "{}",
+        console::terminal::document(&serde_json::to_string_pretty(value)?)
+    );
+    Ok(())
+}
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!(
+                "sentra-up: {}",
+                console::terminal::diagnostic(&format!("{e:#}"))
+            );
+            ExitCode::FAILURE
+        }
+    }
+}
+fn checked(c: &mut Command) -> Result<()> {
+    let status = c
+        .status()
+        .with_context(|| format!("execute {:?}", c.get_program()))?;
+    ensure!(status.success(), "{:?} returned {status}", c.get_program());
+    Ok(())
+}
+fn workspace(cli: &Cli) -> Result<PathBuf> {
+    let cwd = env::current_dir()?;
+    let default = if cwd.file_name().is_some_and(|s| s == "sentra-up") {
+        cwd.parent().unwrap_or(&cwd)
+    } else {
+        &cwd
+    };
+    Ok(fs::canonicalize(
+        cli.source_root.as_deref().unwrap_or(default),
+    )?)
+}
+fn run() -> Result<()> {
+    dispatch(&Cli::parse())
+}
+fn dispatch(cli: &Cli) -> Result<()> {
+    activity::tracked(cli, || execute(cli))
+}
+fn execute(cli: &Cli) -> Result<()> {
+    let Some(cmd) = &cli.cmd else {
+        return console::open(cli);
+    };
+    match cmd {
+        Cmd::Update {
+            action,
+            expected_version,
+        } => {
+            update::run(*action, expected_version.as_deref())?;
+        }
+        Cmd::Overview => print_json(&monitor::overview(&activity::Journal::open()?)?)?,
+        Cmd::Services => print_json(&monitor::services())?,
+        Cmd::Packages => {
+            let out = match &cli.output_root {
+                Some(p) => std::path::absolute(p)?,
+                None => acquire::source_dir(cli)?.join("sentra-up-output"),
+            };
+            print_json(&monitor::packages(&out)?)?;
+        }
+        Cmd::Operations { id, before } => {
+            let db = activity::Journal::open()?;
+            if let Some(id) = id {
+                print_json(&activity::detail(&db, *id)?)?;
+            } else {
+                print_json(&db.operations(None, *before)?)?;
+            }
+        }
+        Cmd::Activity {
+            actor,
+            operation,
+            format,
+            output,
+            before,
+        } => {
+            let filter = activity::Filter {
+                actor: actor.clone(),
+                operation: *operation,
+                before: *before,
+            };
+            let rows =
+                activity::Journal::open()?.events(&filter, output.is_some() || format == "csv")?;
+            activity::write_export(&activity::export(&rows, format)?, output.as_deref())?;
+        }
+        Cmd::Browse { path, offset } => print_json(&monitor::browse(path, *offset)?)?,
+        Cmd::Explain { operation } => monitor::explain(operation.as_deref())?,
+        Cmd::Console => console::open(cli)?,
+        Cmd::Get {
+            component,
+            from,
+            root,
+        } => acquire::get(cli, component, *from, root)?,
+        Cmd::Github { url } => console::github(*url)?,
+        Cmd::License { full } => console::license(*full),
+        Cmd::Pack { package, output } => println!(
+            "{}",
+            console::terminal::field(archive::pack(package, output)?.display())
+        ),
+        Cmd::Plan { component } => {
+            let mut plans = Vec::new();
+            for engine in selection(component)? {
+                let mut plan = serde_json::to_value(engine)?;
+                plan["package_assets"] =
+                    serde_json::to_value(catalog::package_assets(engine).collect::<Vec<_>>())?;
+                plans.push(plan);
+            }
+            println!("{}", serde_json::to_string_pretty(&plans)?)
+        }
+        Cmd::Inspect { component } => {
+            let root = workspace(cli)?;
+            let mut reports = vec![];
+            for e in selection(component)? {
+                reports.push(package::inspect(&root, e)?);
+            }
+            println!("{}", serde_json::to_string_pretty(&reports)?);
+        }
+        Cmd::Build {
+            component,
+            version,
+            service,
+        } => {
+            let root = workspace(cli)?;
+            let out = std::path::absolute(
+                cli.output_root
+                    .clone()
+                    .unwrap_or_else(|| root.join("sentra-up-output")),
+            )?;
+            let engines = selection(component)?;
+            catalog::valid_version(version)?;
+            if *service {
+                let mut runner = Command::new("/usr/bin/systemd-run");
+                runner.args([
+                    "--user",
+                    "--wait",
+                    "--pipe",
+                    "--collect",
+                    "--service-type=exec",
+                    "--setenv=PATH",
+                ]);
+                activity::attach(&mut runner);
+                if runner.get_envs().any(|(k, _)| k == "_SENTRA_UP_OPERATION") {
+                    runner.arg("--setenv=_SENTRA_UP_OPERATION");
+                }
+                if env::var_os("XDG_STATE_HOME").is_some() {
+                    runner.arg("--setenv=XDG_STATE_HOME");
+                }
+                return console::terminal::build_tool(
+                    runner
+                        .arg(env::current_exe()?)
+                        .arg("--source-root")
+                        .arg(root)
+                        .arg("--output-root")
+                        .arg(out)
+                        .args(["build", component, "--version", version]),
+                    false,
+                );
+            }
+            for e in engines {
+                println!(
+                    "{}",
+                    console::terminal::field(
+                        package::build(&root, &out, e, version, false)?.display()
+                    )
+                );
+            }
+        }
+        Cmd::ExportV2 {
+            package,
+            output,
+            key_id,
+        } => {
+            println!("{}", export::candidate(package, output, key_id)?);
+        }
+        Cmd::InstallPolicy { package, root } => host::install_policy(package, root)?,
+        Cmd::ManagerConfig { package: p, uid } => {
+            let v = package::verify(p)?;
+            ensure!(
+                v.engine.id == "control-plane" && !v.legacy,
+                "select a native Control Plane release"
+            );
+            let template = fs::read_to_string(
+                p.join(v.engine.project)
+                    .join("config/templates/sentra-manager.local-cli.toml"),
+            )?;
+            let token = "\"REPLACE_WITH_HOST_UID\"";
+            ensure!(
+                template.matches(token).count() == 1,
+                "expected one quoted UID token in the local Manager config"
+            );
+            print!(
+                "{}",
+                console::terminal::document(&template.replace(token, &uid.to_string()))
+            );
+        }
+        Cmd::Verify { package: p } => {
+            let v = package::verify(p)?;
+            println!(
+                "{}",
+                serde_json::json!({"component":v.engine.id,"release_id":v.id,"artifact_verified":true,"signature_verified":false,"production_accepted":false})
+            );
+        }
+        Cmd::Install {
+            package: p,
+            root,
+            prefix,
+            config,
+        } => {
+            if let Some(prefix) = prefix {
+                println!(
+                    "{}",
+                    console::terminal::field(package::stage(p, prefix)?.display())
+                );
+            } else {
+                host::install(p, root, config.as_deref())?;
+            }
+        }
+        Cmd::Setup { root, upgrade } => host::setup(root, *upgrade)?,
+        Cmd::Serve => service::serve()?,
+        Cmd::WebWorker => web::worker(cli)?,
+        Cmd::Start { component } => service::client("start", component)?,
+        Cmd::Stop { component } => service::client("stop", component)?,
+        Cmd::Status { component } => service::client("status", component)?,
+        Cmd::Enable { component } => service::client("enable", component)?,
+        Cmd::Disable { component } => service::client("disable", component)?,
+        Cmd::Run { package: p, args } => {
+            let v = package::verify(p)?;
+            activity::delegated();
+            return Err(Command::new(p.join(v.binary_path)).args(args).exec().into());
+        }
+    }
+    Ok(())
+}
+fn systemctl() -> Command {
+    let mut c = Command::new("/usr/bin/systemctl");
+    c.env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+        .args(["--system", "--no-pager", "--no-ask-password"]);
+    c
+}
+fn live(root: &Path) -> bool {
+    root == Path::new("/")
+}

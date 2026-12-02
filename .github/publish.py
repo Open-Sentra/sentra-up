@@ -1,0 +1,112 @@
+"""Publish the binaries built and tested at this commit, or resume its draft."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+repo = os.environ["GITHUB_REPOSITORY"]
+commit = os.environ["GITHUB_SHA"]
+dist = Path(sys.argv[1]).resolve()
+
+
+def output(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+
+def gh(*args):
+    return output("gh", *args)
+
+
+def git(*args):
+    return output("git", *args)
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def publish():
+    if git("rev-parse", "HEAD") != commit:
+        raise ValueError("checkout does not match the build")
+    arches = ["x86_64", "aarch64"]
+    versions = {(dist / f"version-{a}").read_text().strip() for a in arches}
+    if len(versions) != 1:
+        raise ValueError("architectures disagree on the release version")
+    match = re.fullmatch(r"sentra-up (\d+\.\d+\.\d+)", versions.pop())
+    if not match:
+        raise ValueError("expected a stable controller build")
+    tag = "v" + match[1]
+    files = [dist / f"sentra-up-linux-{a}" for a in arches]
+    sums = dist / "SHA256SUMS"
+    sums.write_text("".join(f"{digest(f)}  {f.name}\n" for f in files))
+    files.append(sums)
+    expected = {f.name: "sha256:" + digest(f) for f in files}
+
+    # Never move an existing tag or replace published assets.
+    tags = git("tag", "--list", tag)
+    if tags and git("rev-parse", tag + "^{commit}") != commit:
+        raise ValueError(f"{tag} already identifies a different commit")
+    if not tags:
+        git("tag", tag, commit)
+    git("push", "origin", "refs/tags/" + tag)
+
+    releases = gh("api", "--paginate", f"repos/{repo}/releases?per_page=100",
+                  "--jq", ".[] | {id,tag_name,draft} | @json")
+    existing = next((r for r in map(json.loads, releases.splitlines()) if r["tag_name"] == tag), None)
+    prior = git("describe", "--tags", "--abbrev=0", "--first-parent", "--always",
+                "--match", "v[0-9]*", "--exclude", tag, commit)
+    base = prior if re.fullmatch(r"v\d+\.\d+\.\d+", prior) else ""
+    changes = git("log", "--first-parent", "--format=- %s (%h)%n%w(0,2,2)%b%w(0,0,0)", f"{base}..{commit}" if base else commit)
+    notes = dist / "notes.md"
+    notes.write_text(f"""Sentra Up {tag} for Linux x86-64 and ARM64. Both native builds passed the CLI, web panel and systemd integration tests.
+
+## Changes
+
+{changes}
+
+## Install or upgrade
+
+Download the binary matching your architecture and verify it before installation.
+
+```bash
+asset="sentra-up-linux-$(uname -m)"
+gh release download {tag} --repo {repo} --pattern "$asset" --pattern SHA256SUMS
+sha256sum --ignore-missing --check SHA256SUMS &&
+  chmod +x "$asset" &&
+  sudo "./$asset" setup
+```
+
+For an existing installation, use `setup --upgrade`. Starting with v0.6.0, use `sentra-up update check` or `sentra-up update apply`. The interactive console also offers newer releases at startup.
+
+[Source at this release](https://github.com/{repo}/tree/{commit}) · [Operator guide](https://github.com/{repo}/blob/{tag}/README.md)
+""")
+    if not existing:
+        existing = json.loads(gh("api", "--method", "POST", f"repos/{repo}/releases",
+            "-f", "tag_name=" + tag, "-f", "name=Sentra Up " + tag,
+            "-F", "body=@" + str(notes), "-F", "draft=true"))
+    release_path = f"repos/{repo}/releases/{existing['id']}"
+
+    def read_release():
+        return json.loads(gh("api", release_path))
+
+    release = read_release()
+    actual = {a["name"]: a["digest"] for a in release["assets"]}
+    if not release["draft"]:
+        if actual != expected:
+            raise ValueError(f"published assets differ for {tag}")
+        return
+    for f in files:
+        if actual.get(f.name) != expected[f.name]:
+            gh("release", "upload", tag, str(f), "--repo", repo, "--clobber")
+    release = read_release()
+    if {a["name"]: a["digest"] for a in release["assets"]} != expected:
+        raise ValueError("GitHub asset digests differ from the tested build")
+    gh("api", "--method", "PATCH", f"repos/{repo}/releases/{release['id']}", "-F", "draft=false",
+       "-f", "make_latest=legacy")
+
+
+if __name__ == "__main__":
+    publish()

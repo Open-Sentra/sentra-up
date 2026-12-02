@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="274" viewBox="0 0 880 274" role="img" aria-labelledby="title desc" font-family="Arial, sans-serif">
+  <title id="title">From release or source to a running engine</title>
+  <desc id="desc">A GitHub release download and a build from Git both produce a local package. Verify the files, install the package with its configuration, start the service and check application readiness.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 0 10 5 0 10Z" fill="#42665d"/>
+    </marker>
+  </defs>
+  <rect width="880" height="274" rx="12" fill="#f4f6f3"/>
+  <g fill="#193a31" font-size="15" font-weight="bold">
+    <text x="24" y="35">Package source</text>
+    <text x="340" y="35">Verification</text>
+    <text x="631" y="35">Target machine</text>
+  </g>
+  <g fill="none" stroke="#42665d" stroke-width="2.5" stroke-linejoin="round">
+    <path d="M273 105H301V204H273 M301 155H334" marker-end="url(#arrow)"/>
+    <path d="M577 155H602V101H625" marker-end="url(#arrow)"/>
+    <path d="M740 137V173" marker-end="url(#arrow)"/>
+  </g>
+  <g fill="#fff" stroke="#bccbc5">
+    <rect x="24" y="66" width="249" height="77" rx="8"/>
+    <rect x="24" y="165" width="249" height="77" rx="8"/>
+    <rect x="631" y="66" width="225" height="71" rx="8"/>
+    <rect x="631" y="179" width="225" height="71" rx="8"/>
+  </g>
+  <rect x="340" y="112" width="237" height="86" rx="8" fill="#1b4035"/>
+  <g fill="#152d26" font-size="21" font-weight="bold">
+    <text x="40" y="98">GitHub Release</text>
+    <text x="40" y="197">Source code</text>
+    <text x="647" y="96">Install</text>
+    <text x="647" y="210">Start service</text>
+  </g>
+  <g fill="#344f46" font-size="17">
+    <text x="40" y="124">Download a matching package</text>
+    <text x="40" y="224">Build the Git commit</text>
+    <text x="647" y="120">Install files and settings</text>
+    <text x="647" y="234">Check readiness</text>
+  </g>
+  <text x="357" y="149" fill="#fff" font-weight="bold" font-size="22">Verify package</text>
+  <text x="357" y="176" fill="#e4f2e9" font-size="17">Inventory and SHA-256</text>
+</svg>

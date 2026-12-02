@@ -1,0 +1,464 @@
+use crate::catalog::{self, Engine};
+use anyhow::{bail, ensure, Context, Result};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File},
+    io::{self, Read},
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+use tempfile::{NamedTempFile, TempDir};
+
+pub fn architecture(binary: &Path) -> Result<&'static str> {
+    let mut header = [0; 20];
+    File::open(binary)?.read_exact(&mut header)?;
+    ensure!(
+        header[..6] == *b"\x7fELF\x02\x01",
+        "expected a little-endian ELF64 executable"
+    );
+    match u16::from_le_bytes([header[18], header[19]]) {
+        62 => Ok("x86_64"),
+        183 => Ok("aarch64"),
+        machine => bail!("unsupported ELF machine {machine}"),
+    }
+}
+
+pub fn hash(path: &Path) -> Result<String> {
+    let mut h = Sha256::new();
+    io::copy(
+        &mut File::open(path).with_context(|| format!("open {}", path.display()))?,
+        &mut h,
+    )?;
+    Ok(format!("{:x}", h.finalize()))
+}
+fn sum(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+fn bytes(v: &Value) -> Result<Vec<u8>> {
+    Ok(serde_json::to_vec(v)?)
+}
+pub fn read_json(p: &Path) -> Result<Value> {
+    ensure!(
+        fs::metadata(p)?.len() < 8 * 1024 * 1024,
+        "oversized metadata"
+    );
+    Ok(serde_json::from_slice(&fs::read(p)?)?)
+}
+fn cmd(dir: &Path, program: &str, args: &[&str]) -> Result<String> {
+    let res = Command::new(program).args(args).current_dir(dir).output()?;
+    ensure!(
+        res.status.success(),
+        "{program} {args:?} in {}: {}",
+        dir.display(),
+        String::from_utf8_lossy(&res.stderr)
+    );
+    Ok(String::from_utf8(res.stdout)?.trim_end().into())
+}
+fn commit(root: &Path, e: &Engine) -> Result<(PathBuf, String, String)> {
+    let src = catalog::checkout(root, e);
+    ensure!(
+        src.canonicalize()? == src
+            && Path::new(&cmd(&src, "git", &["rev-parse", "--show-toplevel"])?) == src,
+        "expected independent checkout {}",
+        src.display()
+    );
+    ensure!(
+        cmd(
+            &src,
+            "git",
+            &["status", "--porcelain", "--untracked-files=normal"]
+        )?
+        .is_empty(),
+        "dirty checkout: {}",
+        src.display()
+    );
+    cmd(&src, "git", &["ls-files", "--error-unmatch", "Cargo.lock"])?;
+    let sha = cmd(&src, "git", &["rev-parse", "HEAD"])?;
+    let lock = hash(&src.join("Cargo.lock"))?;
+    ensure!(
+        fs::symlink_metadata(src.join("Cargo.lock"))?.is_file(),
+        "invalid Cargo.lock"
+    );
+    Ok((src, sha, lock))
+}
+pub fn inspect(root: &Path, e: &Engine) -> Result<Value> {
+    let (src, sha, lock) = commit(root, e)?;
+    for a in catalog::package_assets(e) {
+        ensure!(
+            fs::symlink_metadata(src.join(a.src))
+                .with_context(|| a.src)?
+                .is_file(),
+            "missing asset {}",
+            a.src
+        );
+    }
+    Ok(
+        json!({"engine":e,"source_commit":sha,"cargo_lock_sha256":lock,"cargo_args":catalog::argv(e)}),
+    )
+}
+pub fn binary_path(e: &Engine) -> String {
+    format!("{}/target/release/{}", e.project, e.binary)
+}
+pub fn paths(e: &Engine) -> Vec<String> {
+    let mut paths = vec![binary_path(e)];
+    paths.extend(catalog::package_assets(e).map(|a| format!("{}/{}", e.project, a.src)));
+    paths
+}
+fn ensure_unique_file(p: &Path, bytes: &[u8]) -> Result<()> {
+    let mut tmp = NamedTempFile::new_in(p.parent().unwrap())?;
+    io::Write::write_all(&mut tmp, bytes)?;
+    if let Err(err) = tmp.persist_noclobber(p) {
+        ensure!(
+            err.error.kind() == io::ErrorKind::AlreadyExists && fs::read(p)? == bytes,
+            "plan conflict {}",
+            p.display()
+        );
+    }
+    Ok(())
+}
+fn resolve_dir(path: &Path) -> Result<PathBuf> {
+    let existing = path
+        .ancestors()
+        .find(|p| p.exists())
+        .context("missing parent directory")?;
+    let suffix = path.strip_prefix(existing)?;
+    ensure!(
+        !suffix
+            .components()
+            .any(|c| c == std::path::Component::ParentDir),
+        "ambiguous directory path"
+    );
+    Ok(existing.canonicalize()?.join(suffix))
+}
+pub fn output_directory(root: &Path, out: &Path) -> Result<PathBuf> {
+    let root = resolve_dir(root)?;
+    let out = resolve_dir(out)?;
+    ensure!(
+        out != root
+            && !catalog::ENGINES.iter().any(
+                |e| out.starts_with(root.join(e.repo)) || out.starts_with(root.join(e.project))
+            ),
+        "output overlaps engine checkout"
+    );
+    fs::create_dir_all(&out)?;
+    for name in ["releases", "plans"] {
+        let child = out.join(name);
+        if let Ok(st) = fs::symlink_metadata(&child) {
+            ensure!(
+                st.is_dir(),
+                "expected a real directory: {}",
+                child.display()
+            );
+        }
+    }
+    Ok(out)
+}
+pub fn build(root: &Path, out: &Path, e: &Engine, version: &str, reuse: bool) -> Result<PathBuf> {
+    crate::activity::step(&format!("Preparing {} package version {}.", e.id, version));
+    let (src, sha, lock) = commit(root, e)?;
+    let out = output_directory(root, out)?;
+    let work = TempDir::new_in(&out)?;
+    let checkout = work.path().join("source");
+    crate::console::terminal::build_tool(
+        Command::new("git")
+            .args(["clone", "--quiet", "--no-local", "--no-checkout", "--"])
+            .arg(&src)
+            .arg(&checkout),
+        false,
+    )?;
+    cmd(
+        &checkout,
+        "git",
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "checkout",
+            "--detach",
+            "--quiet",
+            &sha,
+        ],
+    )?;
+    ensure!(
+        hash(&checkout.join("Cargo.lock"))? == lock,
+        "lockfile differs from commit"
+    );
+    let args = catalog::argv(e);
+    let mut step = vec!["cargo"];
+    step.extend(&args);
+    let outputs: Vec<_> = paths(e)
+        .into_iter()
+        .map(|p| p.split_once('/').unwrap().1.to_owned())
+        .collect();
+    let recipe = json!({"directory":src.file_name().and_then(|s|s.to_str()).context("checkout name")?,"locks":["Cargo.lock"],"steps":[step],"outputs":outputs});
+    let source =
+        json!({"project":e.project,"commit":sha,"locks":{"Cargo.lock":lock},"recipe":recipe});
+    let tools = json!({"cargo":cmd(&checkout,"cargo",&["--version"])?,"rustc":cmd(&checkout,"rustc",&["-Vv"])?,"sentra-up":env!("SENTRAUP_VERSION")});
+    let plan = json!({"schema_version":1,"profile":e.id,"version":version,"predecessor_manifest_sha256":null,"config_sha256":sum(&serde_json::to_vec(e)?),"sources":[source],"tools":tools});
+    let plan_bytes = bytes(&plan)?;
+    let plan_id = sum(&plan_bytes);
+    let id = format!("{}-{}", e.id, &plan_id[..32]);
+    let releases = out.join("releases");
+    fs::create_dir_all(&releases)?;
+    let dest = releases.join(&id);
+    if reuse && dest.try_exists()? {
+        verify(&dest)?;
+        ensure!(
+            fs::read(dest.join("plan.json"))? == plan_bytes,
+            "cached plan mismatch"
+        );
+        return Ok(dest);
+    }
+    ensure!(!dest.exists(), "release already exists: {}", dest.display());
+    fs::create_dir_all(out.join("plans"))?;
+    ensure_unique_file(
+        &out.join("plans").join(format!("{plan_id}.json")),
+        &plan_bytes,
+    )?;
+    eprintln!("building {} at {} ({version})", e.id, &sha[..12]);
+    // Obtain static service inputs from the committed tree before the build runs.
+    let pkg = work.path().join(&id);
+    for a in catalog::package_assets(e) {
+        let file = checkout.join(a.src);
+        ensure!(
+            file.canonicalize()? == file && file.is_file(),
+            "invalid asset {}",
+            a.src
+        );
+        let target = pkg.join(e.project).join(a.src);
+        fs::create_dir_all(target.parent().unwrap())?;
+        fs::copy(file, target)?;
+    }
+    let target = work.path().join("target");
+    crate::console::terminal::build_tool(
+        Command::new("cargo")
+            .args(args)
+            .env("CARGO_TARGET_DIR", &target)
+            .current_dir(&checkout)
+            .stdout(Stdio::from(io::stderr())),
+        true,
+    )?;
+    let binary = pkg.join(binary_path(e));
+    fs::create_dir_all(binary.parent().unwrap())?;
+    fs::copy(target.join("release").join(e.binary), &binary)?;
+    let artifacts: BTreeMap<_, _> = paths(e)
+        .into_iter()
+        .map(|p| Ok((p.clone(), hash(&pkg.join(p))?)))
+        .collect::<Result<_>>()?;
+    let record = json!({"schema_version":1,"kind":"sentrapd-build-record","release_id":id,"plan_id":plan_id,"profile":e.id,"version":version,"builder_uid":fs::metadata(&pkg)?.uid(),"sources":[source],"tools":tools,"artifacts":artifacts,"bundle_artifacts":{},"state":"BUILT_UNSIGNED","production_accepted":false});
+    fs::write(pkg.join("build-record.json"), bytes(&record)?)?;
+    fs::write(pkg.join("plan.json"), plan_bytes)?;
+    verify(&pkg)?;
+    fs::rename(pkg, &dest)?;
+    Ok(dest)
+}
+pub struct Verified {
+    pub id: String,
+    pub engine: &'static Engine,
+    pub binary_path: String,
+    pub files: BTreeSet<String>,
+    pub legacy: bool,
+}
+fn inventory(dir: &Path, base: &Path, out: &mut BTreeSet<String>) -> Result<()> {
+    for ent in fs::read_dir(dir)? {
+        let p = ent?.path();
+        let m = fs::symlink_metadata(&p)?;
+        if m.is_dir() {
+            ensure!(
+                p.strip_prefix(base)?.components().count() < 10,
+                "unexpected directory depth"
+            );
+            inventory(&p, base, out)?;
+        } else {
+            ensure!(
+                m.is_file() && m.nlink() == 1,
+                "invalid package member {}",
+                p.display()
+            );
+            out.insert(
+                p.strip_prefix(base)?
+                    .to_str()
+                    .context("invalid filename")?
+                    .into(),
+            );
+        }
+    }
+    Ok(())
+}
+pub fn verify(p: &Path) -> Result<Verified> {
+    crate::activity::step(&format!("Verifying package files: {}", p.display()));
+    ensure!(
+        fs::symlink_metadata(p)?.is_dir(),
+        "expected release directory"
+    );
+    let mut files = BTreeSet::new();
+    inventory(p, p, &mut files)?;
+    let id = p
+        .file_name()
+        .and_then(|s| s.to_str())
+        .context("release ID")?
+        .to_owned();
+    let (e, binary, legacy) = if files.contains("build-record.json") {
+        let m = read_json(&p.join("build-record.json"))?;
+        let plan = read_json(&p.join("plan.json"))?;
+        let e = catalog::engine(m["profile"].as_str().context("profile")?)?;
+        let pid = hash(&p.join("plan.json"))?;
+        ensure!(
+            m["kind"] == "sentrapd-build-record"
+                && m["schema_version"] == 1
+                && m["state"] == "BUILT_UNSIGNED"
+                && m["production_accepted"] == false
+                && m["bundle_artifacts"] == json!({})
+                && m["release_id"] == id
+                && id == format!("{}-{}", e.id, &pid[..32])
+                && m["plan_id"] == pid,
+            "invalid build record"
+        );
+        for k in ["sources", "tools", "version", "profile"] {
+            ensure!(plan[k] == m[k], "plan mismatch: {k}");
+        }
+        let sources = plan["sources"].as_array().context("plan sources")?;
+        ensure!(
+            plan["schema_version"] == 1
+                && sources.len() == 1
+                && sources[0]["project"] == e.project
+                && (sources[0]["recipe"]["directory"] == e.repo
+                    || sources[0]["recipe"]["directory"] == e.project)
+                && plan["tools"]["cargo"].is_string()
+                && plan["tools"]["rustc"].is_string(),
+            "source plan mismatch"
+        );
+        for (value, length) in [
+            (&sources[0]["commit"], 40),
+            (&sources[0]["locks"]["Cargo.lock"], 64),
+            (&plan["config_sha256"], 64),
+        ] {
+            ensure!(
+                value
+                    .as_str()
+                    .is_some_and(|s| s.len() == length && s.bytes().all(|c| c.is_ascii_hexdigit())),
+                "invalid source identity"
+            );
+        }
+        catalog::valid_version(plan["version"].as_str().context("missing version")?)?;
+        let expected = paths(e);
+        let artifacts = m["artifacts"].as_object().context("artifact inventory")?;
+        ensure!(
+            files.len() == expected.len() + 2 && artifacts.len() == expected.len(),
+            "unexpected package inventory"
+        );
+        for f in expected {
+            ensure!(
+                files.contains(&f) && artifacts.get(&f) == Some(&json!(hash(&p.join(&f))?)),
+                "artifact mismatch: {f}"
+            );
+        }
+        (e, binary_path(e), false)
+    } else if files.contains("release-record.json") {
+        let (e, binary) = crate::github::verify_import(p, &id, &files)?;
+        (e, binary, false)
+    } else {
+        let m = read_json(&p.join("manifest.json"))?;
+        let e = catalog::engine(m["component"].as_str().context("component")?)?;
+        let binary = format!("bin/{}", e.binary);
+        let ver = m["version"].as_str().context("version")?;
+        let sha = m["source_commit"].as_str().context("commit")?;
+        ensure!(
+            sha.len() == 40
+                && sha.bytes().all(|b| b.is_ascii_hexdigit())
+                && id == format!("{}-{}-{}", e.id, ver.replace('.', "-"), &sha[..12]),
+            "legacy release ID mismatch"
+        );
+        let recipe = read_json(&p.join("recipes.json"))?;
+        let r = &recipe["components"][e.id];
+        let features: Vec<_> = if e.id == "tap" {
+            vec!["--no-default-features"]
+        } else {
+            vec![]
+        };
+        ensure!(
+            recipe["schema_version"] == 1
+                && r["features"] == json!(features)
+                && m["cargo_lock_sha256"]
+                    .as_str()
+                    .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                && r["binary"] == e.binary
+                && r["package"] == e.package
+                && r["directory"] == e.repo
+                && m["source_repository"] == e.repo
+                && m["build_argv"] == json!([vec!["cargo"], catalog::argv(e)].concat()),
+            "legacy recipe mismatch"
+        );
+        ensure!(
+            files
+                == [
+                    binary.as_str(),
+                    "manifest.json",
+                    "build.log",
+                    "recipes.json"
+                ]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            "unexpected v1 members"
+        );
+        ensure!(
+            m["schema_version"] == 1
+                && m["format"] == "sentra-up-community-v1"
+                && m["release_id"] == id
+                && m["production_accepted"] == false
+                && m["sentractl_v2_installable"] == false
+                && m["artifact"]["path"] == binary
+                && m["artifact"]["sha256"] == hash(&p.join(&binary))?
+                && m["artifact"]["size_bytes"] == fs::metadata(p.join(&binary))?.len()
+                && m["recipe_sha256"] == hash(&p.join("recipes.json"))?,
+            "invalid legacy package"
+        );
+        (e, binary, true)
+    };
+    ensure!(
+        fs::metadata(p.join(&binary))?.permissions().mode() & 0o111 != 0,
+        "binary is not executable"
+    );
+    Ok(Verified {
+        id,
+        engine: e,
+        binary_path: binary,
+        files,
+        legacy,
+    })
+}
+pub fn snapshot(p: &Path, dir: &Path) -> Result<PathBuf> {
+    let v = verify(p)?;
+    let dst = dir.join(v.id);
+    fs::create_dir(&dst)?;
+    for f in v.files {
+        let target = dst.join(&f);
+        fs::create_dir_all(target.parent().unwrap())?;
+        fs::copy(p.join(&f), target)?;
+    }
+    verify(&dst)?;
+    Ok(dst)
+}
+pub fn stage(p: &Path, prefix: &Path) -> Result<PathBuf> {
+    let prefix = prefix.canonicalize()?;
+    let src = p.canonicalize()?;
+    ensure!(
+        !src.starts_with(&prefix) && !prefix.starts_with(&src),
+        "overlapping paths"
+    );
+    let releases = prefix.join("releases");
+    fs::create_dir_all(&releases)?;
+    ensure!(
+        releases == releases.canonicalize()?,
+        "symlinked releases directory"
+    );
+    let tmp = TempDir::new_in(&releases)?;
+    let staged = snapshot(p, tmp.path())?;
+    let dst = releases.join(staged.file_name().unwrap());
+    ensure!(!dst.exists(), "release already installed");
+    fs::rename(staged, &dst)?;
+    Ok(dst)
+}

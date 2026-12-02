@@ -1,0 +1,165 @@
+use crate::{
+    catalog::{selection, Engine},
+    host, systemctl,
+};
+use anyhow::{bail, ensure, Context, Result};
+use std::{
+    env,
+    io::{Read, Write},
+    net::Shutdown,
+    os::{
+        fd::FromRawFd,
+        unix::net::{UnixListener, UnixStream},
+    },
+    path::Path,
+    time::Duration,
+};
+const SOCKET: &str = "/run/sentra-up.sock";
+fn action(op: &str) -> Result<()> {
+    ensure!(
+        matches!(op, "start" | "stop" | "status" | "enable" | "disable"),
+        "unknown service action"
+    );
+    Ok(())
+}
+pub fn client(op: &str, component: &str) -> Result<()> {
+    crate::activity::step(&format!(
+        "Requested {op} for {component} through the socket."
+    ));
+    action(op)?;
+    selection(component)?;
+    let mut s = UnixStream::connect(SOCKET)
+        .context("connect /run/sentra-up.sock (use sudo sentra-up setup to install the service)")?;
+    writeln!(s, "{op} {component}")?;
+    s.shutdown(Shutdown::Write)?;
+    let mut response = String::new();
+    s.take(65536).read_to_string(&mut response)?;
+    if let Some(body) = response.strip_prefix("OK\n") {
+        print!("{}", crate::console::terminal::document(body));
+        Ok(())
+    } else {
+        bail!(
+            "{}",
+            response
+                .strip_prefix("ERR\n")
+                .unwrap_or("invalid controller response")
+                .trim()
+        )
+    }
+}
+fn query(args: &[&str]) -> Result<(bool, String)> {
+    let output = systemctl().args(args).output()?;
+    let mut body = String::from_utf8_lossy(&output.stdout).into_owned();
+    body.push_str(&String::from_utf8_lossy(&output.stderr));
+    Ok((output.status.success(), body.trim().into()))
+}
+fn preflight(op: &str, e: &Engine) -> Result<()> {
+    let starting = matches!(op, "start" | "enable");
+    host::validate_installed(Path::new("/"), e, starting)?;
+    if starting && !e.policy_units.is_empty() {
+        let (ok, state) = query(&[
+            "show",
+            "--property=LoadState",
+            "--value",
+            "sentra-loopback-policy.service",
+        ])?;
+        ensure!(
+            ok && state == "loaded",
+            "install Control Plane's loopback policy before starting {}",
+            e.id
+        );
+    }
+    if starting && e.id == "physics" {
+        for unit in ["redis.service", "redis-server.service"] {
+            ensure!(
+                !query(&["is-active", "--quiet", unit])?.0
+                    && !query(&["is-enabled", "--quiet", unit])?.0,
+                "{unit} conflicts with sentra-redis.service"
+            );
+        }
+    }
+    Ok(())
+}
+fn service_units(e: &Engine) -> impl Iterator<Item = &str> {
+    std::iter::once(e.unit).chain(e.assets.iter().filter_map(|asset| {
+        let unit = asset.dest.strip_prefix("/etc/systemd/system/")?;
+        (e.unit.ends_with(".target") && unit.ends_with(".service") && !unit.contains('/'))
+            .then_some(unit)
+    }))
+}
+fn handle(request: &str) -> Result<String> {
+    let parts: Vec<_> = request.split_whitespace().collect();
+    ensure!(parts.len() == 2, "expected ACTION COMPONENT");
+    let op = parts[0];
+    action(op)?;
+    let mut engines = selection(parts[1])?;
+    if matches!(op, "stop" | "disable") {
+        engines.reverse();
+    }
+    if op != "status" {
+        for e in &engines {
+            preflight(op, e)?;
+        }
+    }
+    let mut result = String::new();
+    for e in engines {
+        if op == "status" {
+            let managed = host::validate_installed(Path::new("/"), e, false).is_ok();
+            result.push_str(&format!("{} managed={managed}\n", e.id));
+            for unit in service_units(e) {
+                let (ok, state) = query(&[
+                    "show",
+                    "--property=Id,LoadState,ActiveState,SubState,UnitFileState",
+                    unit,
+                ])?;
+                ensure!(ok, "{unit}: {state}");
+                result.push_str(&format!("{state}\n"));
+            }
+            continue;
+        }
+        let (ok, details) = query(&[op, e.unit])?;
+        ensure!(ok, "{result}{op} {} failed: {details}", e.unit);
+        if op == "start" {
+            for unit in service_units(e) {
+                ensure!(
+                    query(&["is-active", "--quiet", unit])?.0,
+                    "{result}{unit} did not become active; inspect journalctl -u {unit}"
+                );
+            }
+        }
+        result.push_str(&format!("{op} {} OK\n", e.unit));
+    }
+    Ok(result)
+}
+fn respond(s: &mut UnixStream) -> Result<()> {
+    s.set_read_timeout(Some(Duration::from_secs(5)))?;
+    s.set_write_timeout(Some(Duration::from_secs(5)))?;
+    let mut data = String::new();
+    s.take(129).read_to_string(&mut data)?;
+    ensure!(data.len() <= 128, "request too long");
+    let reply = match handle(&data) {
+        Ok(body) => format!("OK\n{body}"),
+        Err(e) => format!("ERR\n{e:#}\n"),
+    };
+    s.write_all(reply.as_bytes())?;
+    Ok(())
+}
+pub fn serve() -> Result<()> {
+    ensure!(
+        env::var("LISTEN_PID").ok().as_deref() == Some(&std::process::id().to_string())
+            && env::var("LISTEN_FDS").as_deref() == Ok("1"),
+        "expected sentra-up.socket from systemd"
+    );
+    // systemd hands the listening Unix socket to this process on fd 3.
+    let listener = unsafe { UnixListener::from_raw_fd(3) };
+    ensure!(
+        listener.local_addr()?.as_pathname() == Some(Path::new(SOCKET)),
+        "unexpected administration socket"
+    );
+    for conn in listener.incoming() {
+        if let Err(e) = respond(&mut conn?) {
+            eprintln!("request: {e:#}");
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,33 @@
+[package]
+name = "sentra-up"
+version = "0.6.0"
+edition = "2021"
+rust-version = "1.89"
+license = "GPL-3.0-only"
+description = "Local Sentra engine builder and systemd service controller"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+semver = "1"
+sha2 = "0.10"
+tempfile = "3"
+libc = "0.2"
+rustix = { version = "1", features = ["fs", "stdio", "termios", "event"] }
+rustyline = { version = "16", default-features = false, features = ["buffer-redux"] }
+unicode-width = "0.2"
+shell-words = "1"
+tar = { version = "0.4.46", default-features = false }
+flate2 = "1"
+fastrand = "2"
+
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+tokio = { version = "1", features = ["net", "rt", "sync", "time", "macros", "io-util"] }
+ring = "0.17"
+rpassword = "7"
+rusqlite = { version = "0.37", features = ["bundled"] }
+
+[profile.release]
+strip = true

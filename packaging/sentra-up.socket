@@ -1,0 +1,11 @@
+[Unit]
+Description=Sentra Up local administration socket
+
+[Socket]
+ListenStream=/run/sentra-up.sock
+SocketMode=0600
+SocketUser=root
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
