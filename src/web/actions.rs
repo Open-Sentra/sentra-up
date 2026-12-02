@@ -48,6 +48,15 @@ impl Form {
                 args.push(self.package.clone());
             }
             "configure" => args.push("start".into()),
+            "remove-package" => {
+                ensure!(
+                    !self.package.is_empty()
+                        && !self.package.starts_with('-')
+                        && !self.package.contains('/'),
+                    "Select a prepared release ID."
+                );
+                args.push(self.package.clone());
+            }
             "setup" => (),
             _ => bail!("Unknown operation."),
         }

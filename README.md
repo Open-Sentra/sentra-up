@@ -263,6 +263,16 @@ sentra-up activity --actor system --format csv --output system-events.csv
 
 By default packages go in `sentra-up-output` under the directory containing the engine repositories. Choose a different location with `--output-root`.
 
+To remove an old build or download, run `remove-package` in the console. Select a package by number, review its version and directory, and confirm. In the web panel, choose **Packages → Remove**. In VS Code, choose **Remove Prepared Package** from the package menu.
+
+```bash
+sentra-up packages
+sentra-up remove-package RELEASE_ID --dry-run
+sentra-up remove-package RELEASE_ID
+```
+
+Removal frees the selected directory under `releases/`. Exported archives, build plans, source repositories and installed services are kept. Sentra Up checks the local installation receipt and protects its release, including when the service is stopped. If the receipt is private, administrator authentication may be needed to read it. For scripts, `--yes` requires an exact release ID.
+
 ```text
 sentra-up-output/
 ├── plans/<sha256>.json

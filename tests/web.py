@@ -172,6 +172,20 @@ def exercise(cli, lab, live):
         assert panel.call("state")["user"] == "operator"
         if live:
             # The hosted runner has noninteractive sudo for the installed binary.
+            packages = panel.call("state")["inventory"]
+            installed = next(p for p in packages if p["component"] == "control-plane")
+            panel.start("remove-package", package=installed["id"])
+            panel.reply(installed["id"], "y")
+            assert "is the installed" in panel.wait(expected="failed")["log"]
+            spare = next(p for p in packages if p["component"] == "cartograph")
+            panel.start("remove-package", package=spare["id"])
+            panel.reply(spare["id"], "n")
+            panel.wait()
+            assert Path(spare["path"]).is_dir()
+            panel.start("remove-package", package=spare["id"])
+            panel.reply(spare["id"], "y")
+            panel.wait()
+            assert not Path(spare["path"]).exists()
             for op in ["start", "status", "enable", "stop", "disable"]:
                 panel.start(op, engine="control-plane")
                 log = panel.wait()["log"]

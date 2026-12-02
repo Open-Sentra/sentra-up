@@ -37,7 +37,7 @@ pub fn ask(prompt: &str) -> Result<Option<String>> {
     crate::activity::prompt("user", "answer", answer.trim());
     Ok(Some(answer.trim().into()))
 }
-fn yes(prompt: &str) -> Result<bool> {
+pub(crate) fn yes(prompt: &str) -> Result<bool> {
     loop {
         match ask(&format!("{prompt} [y/N]"))?
             .unwrap_or_default()

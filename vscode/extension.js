@@ -152,7 +152,7 @@ function activate(context) {
             rows.engines.push(item);
           }
           for (const p of await query(g.root, ['packages'])) {
-            const item = row(p.id, p.error || p.kind, 'package', { root: g.root, pkg: p.path }, 'packageMenu');
+            const item = row(p.id, p.error || p.kind, 'package', { root: g.root, pkg: p.path, releaseId: p.id }, 'packageMenu');
             item.tooltip = p.path;
             rows.packages.push(item);
           }
@@ -206,9 +206,9 @@ function activate(context) {
     const t = await target(undefined, 'engine');
     if (t) vscode.window.createTerminal({ name: 'Sentra Up', shellPath: controller(), shellArgs: argumentsFor(t.root, ['console']), cwd: t.root }).show();
   });
-  for (const [id, actions] of [['engineMenu', ['Prepare Engine', 'Show Installation Plan', 'Start Engine', 'Stop Engine']], ['packageMenu', ['Verify Package', 'Install Package']]]) {
+  for (const [id, actions] of [['engineMenu', ['Prepare Engine', 'Show Installation Plan', 'Start Engine', 'Stop Engine']], ['packageMenu', ['Verify Package', 'Install Package', 'Remove Prepared Package']]]) {
     register(id, async item => {
-      const commands = id === 'engineMenu' ? ['prepare','plan','start','stop'] : ['verify','install'];
+      const commands = id === 'engineMenu' ? ['prepare','plan','start','stop'] : ['verify','install','removePackage'];
       const command = await pick(actions.map((label, i) => ({ label, value: commands[i] })), item.label + ' · ' + item.data.root);
       if (command) await vscode.commands.executeCommand(prefix + command, item);
     });
@@ -224,6 +224,10 @@ function activate(context) {
   register('verify', async item => {
     const t = await target(item, 'package');
     if (t) { try { await showJson(await query(t.root, ['verify', t.pkg], out)); } finally { await refresh(); } }
+  });
+  register('removePackage', async item => {
+    const t = await target(item, 'package');
+    if (t) { try { await adminTask(t.root, ['remove-package', t.releaseId], 'Remove Prepared Package'); } finally { await refresh(); } }
   });
 
   async function install(t) {

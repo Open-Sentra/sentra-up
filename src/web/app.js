@@ -182,7 +182,7 @@ function field(
   else if (type !== "textarea") input.type = type;
   if (type !== "checkbox") input.value = value;
   if (list) input.setAttribute("list", list);
-  if (["root", "prefix", "package", "config", "output"].includes(name)) {
+  if (!choices && ["root", "prefix", "package", "config", "output"].includes(name)) {
     input.dataset.kind = name === "config" ? "file" : "dir";
     const group = el("div");
     group.className = "path-input";
@@ -220,7 +220,13 @@ function fields() {
   ].includes(op);
   $("engine-row").hidden = !useEngine;
   $("engine").disabled = !useEngine;
-  if (!useEngine && !["setup", "configure"].includes(op))
+  if (op === "remove-package")
+    field("package", "Prepared release", {
+      choices: [["", "Select a package"], ...model.inventory.filter((p) => !p.error).map((p) => [p.id, p.version + " · " + p.id])],
+      required: true,
+      hint: "Review the selected package directory in the confirmation prompt.",
+    });
+  else if (!useEngine && !["setup", "configure"].includes(op))
     field("package", "Package directory", {
       list: "package-options",
       value: p[0] || "",

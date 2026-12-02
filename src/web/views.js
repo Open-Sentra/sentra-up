@@ -349,6 +349,7 @@ function inventory() {
         button("Verify", () => selectAction("verify", null, p.path), "primary"),
         button("Install", () => selectAction("install", null, p.path)),
         button("Create archive", () => selectAction("pack", null, p.path)),
+        ...(!p.error ? [button("Remove", () => selectAction("remove-package", null, p.id))] : []),
       ]),
     );
     if (Object.keys(p.files || {}).length) {

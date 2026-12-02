@@ -57,7 +57,7 @@ impl Registry {
                 "console" | "serve" | "help" => continue,
                 "get" | "prepare" | "build" | "plan" | "inspect" => GROUPS[0],
                 "install" | "install-policy" | "manager-config" | "pack" | "export-v2"
-                | "verify" => GROUPS[1],
+                | "verify" | "remove-package" => GROUPS[1],
                 "setup" | "configure" | "start" | "stop" | "enable" | "disable" | "status"
                 | "run" => GROUPS[2],
                 "overview" | "services" | "packages" | "operations" | "activity" => GROUPS[3],

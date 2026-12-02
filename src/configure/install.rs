@@ -446,11 +446,11 @@ pub(super) fn apply(cli: &Cli, p: &Preview) -> Result<()> {
     );
     let scratch = TempDir::new_in(&state)?;
     let mut pkgs = BTreeMap::new();
+    let mut package_locks = Vec::new();
     for e in &p.engines {
-        let path = package::snapshot(
-            e.package.as_ref().context("Missing artifact")?,
-            scratch.path(),
-        )?;
+        let source = e.package.as_ref().context("Missing artifact")?;
+        package_locks.push(package::hold_directory(source)?);
+        let path = package::snapshot(source, scratch.path())?;
         let v = package::verify(&path)?;
         ensure!(
             v.engine.id == e.id

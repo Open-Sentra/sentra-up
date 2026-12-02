@@ -9,6 +9,7 @@ mod github;
 mod host;
 mod monitor;
 mod package;
+mod remove_package;
 mod service;
 mod update;
 mod vscode;
@@ -70,6 +71,21 @@ enum Cmd {
     Services,
     /// List prepared packages and their versions
     Packages,
+    /// Remove one prepared package from the workspace releases directory
+    RemovePackage {
+        /// Exact release ID from packages (omit to select by number)
+        package: Option<String>,
+        /// Confirm removal of the specified ID without prompting
+        #[arg(long, requires = "package", conflicts_with = "dry_run")]
+        yes: bool,
+        /// Check the selection and show what would be removed
+        #[arg(long)]
+        dry_run: bool,
+    },
+    #[command(hide = true)]
+    InstalledRelease {
+        component: String,
+    },
     /// Show operation history or details for one operation
     Operations {
         id: Option<i64>,
@@ -239,6 +255,7 @@ impl Cmd {
                 | Self::Overview
                 | Self::Services
                 | Self::Packages
+                | Self::InstalledRelease { .. }
                 | Self::Operations { .. }
                 | Self::Activity { .. }
                 | Self::Explain { .. }
@@ -327,12 +344,24 @@ fn execute(cli: &Cli) -> Result<()> {
         }
         Cmd::Overview => print_json(&monitor::overview(&activity::Journal::open()?)?)?,
         Cmd::Services => print_json(&monitor::services())?,
-        Cmd::Packages => {
+        Cmd::Packages | Cmd::RemovePackage { .. } => {
             let out = match &cli.output_root {
                 Some(p) => std::path::absolute(p)?,
                 None => acquire::source_dir(cli)?.join("sentra-up-output"),
             };
-            print_json(&monitor::packages(&out)?)?;
+            if let Cmd::RemovePackage {
+                package,
+                yes,
+                dry_run,
+            } = cmd
+            {
+                remove_package::run(&out, package.as_deref(), *yes, *dry_run)?;
+            } else {
+                print_json(&monitor::packages(&out)?)?;
+            }
+        }
+        Cmd::InstalledRelease { component } => {
+            print_json(&remove_package::installed(catalog::engine(component)?)?)?
         }
         Cmd::Operations { id, before } => {
             let db = activity::Journal::open()?;
@@ -500,7 +529,10 @@ fn execute(cli: &Cli) -> Result<()> {
         Cmd::Enable { component } => service::client("enable", component)?,
         Cmd::Disable { component } => service::client("disable", component)?,
         Cmd::Run { package: p, args } => {
+            let lock = package::hold_directory(p)?;
             let v = package::verify(p)?;
+            // Keep the package in use for the lifetime of the foreground engine.
+            rustix::io::fcntl_setfd(&lock, rustix::io::FdFlags::empty())?;
             activity::delegated();
             return Err(Command::new(p.join(v.binary_path)).args(args).exec().into());
         }

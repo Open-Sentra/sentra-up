@@ -129,6 +129,19 @@ cp -r "$legacy" "$lab/legacy-output/releases/"
 "$cli" verify "$legacy"
 test "$("$cli" run "$legacy")" = fixture
 if "$cli" install "$legacy" --root "$lab/image"; then exit 1; fi
+remove=("$cli" --output-root "$lab/legacy-output" remove-package)
+id=$(basename "$legacy")
+if "${remove[@]}" --yes; then exit 1; fi
+if "${remove[@]}" "../$id" --yes; then exit 1; fi
+"${remove[@]}" "$id" --dry-run | grep -F 'Would remove'
+printf '1\nn\n' | "${remove[@]}" | grep -F 'Removal cancelled'
+test -d "$lab/legacy-output/releases/$id"
+touch "$lab/legacy-output/releases/$id/unrelated"
+if "${remove[@]}" "$id" --yes; then exit 1; fi
+test -f "$lab/legacy-output/releases/$id/unrelated"
+rm "$lab/legacy-output/releases/$id/unrelated"
+printf '1\ny\n' | "${remove[@]}" | grep -F 'Removed prepared package'
+test ! -e "$lab/legacy-output/releases/$id" && test -d "$legacy"
 unit="$lab/image/etc/systemd/system/sentra-tap.service"
 echo 'operator version' > "$unit"
 if "$cli" install "$tap" --root "$lab/image"; then exit 1; fi

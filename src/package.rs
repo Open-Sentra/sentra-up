@@ -6,7 +6,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{self, Read},
-    os::unix::fs::{MetadataExt, PermissionsExt},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -293,6 +293,19 @@ pub struct Verified {
     pub files: BTreeSet<String>,
     pub legacy: bool,
 }
+
+pub(crate) fn open_directory(path: &Path) -> Result<File> {
+    Ok(File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)?)
+}
+
+pub(crate) fn hold_directory(path: &Path) -> Result<File> {
+    let dir = open_directory(path)?;
+    dir.lock_shared()?;
+    Ok(dir)
+}
 fn inventory(dir: &Path, base: &Path, out: &mut BTreeSet<String>) -> Result<()> {
     for ent in fs::read_dir(dir)? {
         let p = ent?.path();
@@ -463,6 +476,7 @@ pub fn verify(p: &Path) -> Result<Verified> {
     })
 }
 pub fn snapshot(p: &Path, dir: &Path) -> Result<PathBuf> {
+    let _package_lock = hold_directory(p)?;
     let v = verify(p)?;
     let dst = dir.join(v.id);
     fs::create_dir(&dst)?;

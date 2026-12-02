@@ -346,6 +346,7 @@ pub(crate) fn install_profile(
 ) -> Result<()> {
     crate::activity::step(&format!("Engine installation target: {}", root.display()));
     let root = root_path(root)?;
+    let _package_lock = package::hold_directory(p)?;
     let _lock = lock(&root)?;
     let tmp = TempDir::new_in(path(&root, STATE))?;
     let pkg = package::snapshot(p, tmp.path())?;
