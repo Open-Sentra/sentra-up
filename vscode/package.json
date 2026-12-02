@@ -32,6 +32,7 @@
       { "command": "sentraUp.stop", "title": "Stop Engine", "category": "Sentra Up" },
       { "command": "sentraUp.verify", "title": "Verify Package", "category": "Sentra Up" },
       { "command": "sentraUp.removePackage", "title": "Remove Prepared Package", "category": "Sentra Up" },
+      { "command": "sentraUp.removeAllPackages", "title": "Remove All Prepared Packages", "category": "Sentra Up" },
       { "command": "sentraUp.install", "title": "Install Package", "category": "Sentra Up" },
       { "command": "sentraUp.operation", "title": "Show Operation Details", "category": "Sentra Up" },
       { "command": "sentraUp.guide", "title": "Installation Guide", "category": "Sentra Up" }
@@ -39,6 +40,7 @@
     "menus": {
       "commandPalette": [
         { "command": "sentraUp.removePackage", "when": "sentraUp.workspace && sentraUp.ready" },
+        { "command": "sentraUp.removeAllPackages", "when": "sentraUp.workspace && sentraUp.ready" },
         { "command": "sentraUp.configure", "when": "sentraUp.workspace && sentraUp.ready" },
         {
           "command": "sentraUp.refresh",
@@ -82,6 +84,7 @@
         }
       ],
       "view/title": [
+        { "command": "sentraUp.removeAllPackages", "when": "view == sentraUp.packages && sentraUp.ready", "group": "2_package" },
         { "command": "sentraUp.configure", "when": "view == sentraUp.engines && sentraUp.ready", "group": "navigation" },
         { "command": "sentraUp.refresh", "when": "view == sentraUp.engines", "group": "navigation" },
         { "command": "sentraUp.console", "when": "view == sentraUp.engines && sentraUp.ready", "group": "navigation" }

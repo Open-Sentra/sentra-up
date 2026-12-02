@@ -120,10 +120,8 @@ class Panel:
 
 def exercise(cli, lab, live):
     os.environ["XDG_STATE_HOME"] = str(lab / "state")
-    output = lab / "output"
-    if not live:
-        # The native suite checks these original releases again after the web scenarios.
-        output = Path(shutil.copytree(output, lab / "web-output"))
+    # The native suite checks the original releases again after the web scenarios.
+    output = Path(shutil.copytree(lab / "output", lab / ("web-live-output" if live else "web-output")))
     panel = Panel(cli, lab / "sources", output)
     try:
         panel.call("state", status=401)
@@ -186,6 +184,11 @@ def exercise(cli, lab, live):
             panel.reply(spare["id"], "y")
             panel.wait()
             assert not Path(spare["path"]).exists()
+            panel.start("remove-package", package="all")
+            panel.reply("including copies of installed releases", "y")
+            panel.wait()
+            assert not panel.call("state")["inventory"]
+            assert not Path(installed["path"]).exists()
             for op in ["start", "status", "enable", "stop", "disable"]:
                 panel.start(op, engine="control-plane")
                 log = panel.wait()["log"]

@@ -269,9 +269,13 @@ To remove an old build or download, run `remove-package` in the console. Select 
 sentra-up packages
 sentra-up remove-package RELEASE_ID --dry-run
 sentra-up remove-package RELEASE_ID
+sentra-up remove-package all --dry-run
+sentra-up remove-package all
 ```
 
-Removal frees the selected directory under `releases/`. Exported archives, build plans, source repositories and installed services are kept. Sentra Up checks the local installation receipt and protects its release, including when the service is stopped. If the receipt is private, administrator authentication may be needed to read it. For scripts, `--yes` requires an exact release ID.
+With a single release ID, Sentra Up checks the local installation receipt and protects the installed release, including when the service is stopped. Reading a private receipt may require administrator authentication.
+
+`remove-package all` lists every prepared package in the selected workspace and asks once before removing those directories from `releases/`. It includes workspace copies of installed releases. The installed engine files, services, exported archives, build plans and source repositories stay in place. Use `--dry-run` to preview or `remove-package all --yes` in a script. The web panel offers **All prepared packages in this workspace** under **Operations → Remove prepared packages**. In VS Code, choose **Remove All Prepared Packages** from the Packages view menu.
 
 ```text
 sentra-up-output/

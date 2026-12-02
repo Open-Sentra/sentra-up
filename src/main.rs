@@ -71,11 +71,11 @@ enum Cmd {
     Services,
     /// List prepared packages and their versions
     Packages,
-    /// Remove one prepared package from the workspace releases directory
+    /// Remove one or all prepared packages from the workspace releases directory
     RemovePackage {
-        /// Exact release ID from packages (omit to select by number)
+        /// Exact release ID, or "all" to include every prepared copy (omit to select by number)
         package: Option<String>,
-        /// Confirm removal of the specified ID without prompting
+        /// Confirm the explicit release ID or "all" without prompting
         #[arg(long, requires = "package", conflicts_with = "dry_run")]
         yes: bool,
         /// Check the selection and show what would be removed

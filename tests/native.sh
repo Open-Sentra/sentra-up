@@ -142,6 +142,46 @@ test -f "$lab/legacy-output/releases/$id/unrelated"
 rm "$lab/legacy-output/releases/$id/unrelated"
 printf '1\ny\n' | "${remove[@]}" | grep -F 'Removed prepared package'
 test ! -e "$lab/legacy-output/releases/$id" && test -d "$legacy"
+# Exercise mixed package formats alongside unrelated output and an external symlink.
+bulk="$lab/bulk-output"
+cp -r "$lab/output" "$bulk"
+cp -r "$legacy" "$bulk/releases/"
+mkdir "$bulk/releases/notes"
+echo keep > "$bulk/releases/notes/file"
+ln -s "$legacy" "$bulk/releases/link"
+remove_all=("$cli" --output-root "$bulk" remove-package all)
+"${remove_all[@]}" --dry-run > "$lab/preview"
+test "$(grep -c '^Would remove prepared package ' "$lab/preview")" -eq 5
+printf 'n\n' | "${remove_all[@]}" | grep -F 'Removal cancelled'
+last="$bulk/releases/$(basename "$tap")"
+touch "$last/unrelated"
+if "${remove_all[@]}" --yes; then exit 1; fi
+rm "$last/unrelated"
+if flock -s "$last" "${remove_all[@]}" --yes; then exit 1; fi
+python3 - "$cli" "$bulk" "$last" <<'PY'
+import subprocess, sys
+from pathlib import Path
+
+cli, output, last = sys.argv[1:]
+with subprocess.Popen([cli, "--output-root", output, "remove-package", "all"],
+                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+    tail = b""
+    while not tail.endswith(b"[y/N]"):
+        byte = proc.stdout.read(1)
+        assert byte, "removal exited before asking for confirmation"
+        tail = (tail + byte)[-5:]
+    added = Path(last) / "new-operator-file"
+    added.write_text("keep")
+    proc.communicate(b"y\n", timeout=20)
+    assert proc.returncode != 0 and added.read_text() == "keep"
+    added.unlink()
+PY
+"$cli" --output-root "$bulk" packages | jq -e 'length == 5' >/dev/null
+printf 'y\n' | "${remove_all[@]}" > "$lab/removed"
+test "$(grep -oF '[y/N]' "$lab/removed" | wc -l)" -eq 1
+"$cli" --output-root "$bulk" packages | jq -e 'length == 0' >/dev/null
+test -f "$bulk/releases/notes/file" && test -L "$bulk/releases/link" && test -d "$legacy"
+"${remove_all[@]}" --yes | grep -F 'No prepared packages'
 unit="$lab/image/etc/systemd/system/sentra-tap.service"
 echo 'operator version' > "$unit"
 if "$cli" install "$tap" --root "$lab/image"; then exit 1; fi
