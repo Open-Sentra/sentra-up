@@ -81,7 +81,7 @@ def terminal_case(cli, width, options, action):
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("SENTRAUP_", "SSH_", "VTE_", "COLORTERM", "TERM_PROGRAM", "TMUX"))
                and k not in {"NO_COLOR", "COLORFGBG", "STY"}}
-        env.update(TERM="xterm-256color", SENTRAUP_NO_UPDATE_CHECK="1", SENTRAUP_UNICODE="never", XDG_STATE_HOME=home,
+        env.update(TERM="xterm-256color", SENTRAUP_NO_UPDATE_CHECK="1", SENTRAUP_UNICODE="never", XDG_STATE_HOME=str(Path(home).resolve()),
                    XDG_CACHE_HOME=home)
         env.update(options)
         master, slave = pty.openpty()
@@ -145,7 +145,7 @@ def command_history(cli):
         until(fd, b"GitHub release", next_prompt=True)
 
     with tempfile.TemporaryDirectory() as state:
-        options = {"NO_COLOR":"1", "XDG_STATE_HOME":state}
+        options = {"NO_COLOR":"1", "XDG_STATE_HOME":str(Path(state).resolve())}
         terminal_case(cli, 100, options, record)
         with sqlite3.connect(Path(state) / "sentra-up/activity.sqlite3") as db:
             rows = lambda: list(db.execute("SELECT line FROM console_history ORDER BY id"))
