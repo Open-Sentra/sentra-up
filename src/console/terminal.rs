@@ -241,6 +241,34 @@ pub(crate) fn tool_log(reader: impl io::Read, mut output: impl Write) -> io::Res
         }
     }
 }
+/// Source acquisition can send both streams to one private diagnostic file.
+/// Explicit build/prepare commands keep their normal streaming behavior.
+#[derive(Clone, Copy)]
+pub(crate) enum BuildOutput<'a> {
+    Stream,
+    Log(&'a std::fs::File),
+}
+impl BuildOutput<'_> {
+    pub fn note(self, message: std::fmt::Arguments<'_>, stderr: bool) -> io::Result<()> {
+        match self {
+            Self::Log(mut file) => writeln!(file, "{message}"),
+            Self::Stream if stderr => writeln!(io::stderr(), "{message}"),
+            Self::Stream => writeln!(io::stdout(), "{message}"),
+        }
+    }
+    pub fn run(
+        self,
+        cmd: &mut std::process::Command,
+        stdout_to_stderr: bool,
+    ) -> anyhow::Result<()> {
+        match self {
+            Self::Log(file) => {
+                crate::checked(cmd.stdout(file.try_clone()?).stderr(file.try_clone()?))
+            }
+            Self::Stream => build_tool(cmd, stdout_to_stderr),
+        }
+    }
+}
 pub(crate) fn build_tool(
     cmd: &mut std::process::Command,
     stdout_to_stderr: bool,

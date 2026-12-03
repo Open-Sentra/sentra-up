@@ -233,7 +233,7 @@ enum Cmd {
         #[arg(long, conflicts_with = "prefix")]
         config: Option<PathBuf>,
     },
-    /// Install this executable and enable its administration service
+    /// Install this executable and its alias; on Linux also enable the administration service
     Setup {
         /// Replace a previously installed controller executable
         #[arg(long)]
@@ -274,6 +274,34 @@ enum Cmd {
     },
 }
 impl Cmd {
+    /// Check before requesting privileges, including in the console and web panel.
+    fn check_host(&self) -> Result<()> {
+        if cfg!(target_os = "linux") {
+            return Ok(());
+        }
+        let needs_linux = match self {
+            Self::Install {
+                root, prefix: None, ..
+            }
+            | Self::InstallPolicy { root, .. } => root.canonicalize().is_ok_and(|p| live(&p)),
+            Self::Start { .. }
+            | Self::Stop { .. }
+            | Self::Enable { .. }
+            | Self::Disable { .. }
+            | Self::Status { .. }
+            | Self::Services
+            | Self::Serve
+            | Self::Configure(_)
+            | Self::Logs { .. }
+            | Self::Doctor { .. }
+            | Self::Offline { .. }
+            | Self::Build { service: true, .. } => true,
+            _ => false,
+        };
+        ensure!(!needs_linux, "This operation requires a Linux engine host with systemd. On {}, use the controller CLI locally and run service operations on Linux.", env::consts::OS);
+        Ok(())
+    }
+
     fn tracked(&self) -> bool {
         !matches!(
             self,
@@ -346,6 +374,9 @@ fn run() -> Result<()> {
     dispatch(&Cli::parse())
 }
 fn dispatch(cli: &Cli) -> Result<()> {
+    if let Some(cmd) = &cli.cmd {
+        cmd.check_host()?;
+    }
     activity::tracked(cli, || {
         if let Some(cmd @ (Cmd::Install { .. } | Cmd::Start { .. } | Cmd::Stop { .. })) = &cli.cmd {
             if vscode::client() && unsafe { libc::geteuid() } != 0 && console::elevated(cmd) {
@@ -519,7 +550,15 @@ fn execute(cli: &Cli) -> Result<()> {
                 println!(
                     "{}",
                     console::terminal::field(
-                        package::build(&root, &out, e, version, false)?.display()
+                        package::build(
+                            &root,
+                            &out,
+                            e,
+                            version,
+                            false,
+                            console::terminal::BuildOutput::Stream
+                        )?
+                        .display()
                     )
                 );
             }

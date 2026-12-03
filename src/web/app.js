@@ -60,7 +60,8 @@ function signedOut(closed = false, disconnected = false) {
   $("stopped").hidden = !closed;
   $("login").reset();
   $("operation").reset();
-  $("log").textContent = "";
+  $("log").textContent = $("source-label").textContent = "";
+  delete $("source-log").dataset.job;
   $("answer").value = "";
   if (!closed) $("username").focus();
 }
@@ -299,11 +300,12 @@ function renderJob() {
   $("live-job").hidden = !job?.id;
   if (!job) return;
   const busy = job.status === "running",
-    q = job.prompt;
+    q = job.prompt,
+    phase = job.source_progress;
   const live = $("live-job"),
     stateKey = job.id + "/" + job.status;
   if (live.dataset.state !== stateKey || (q && promptKey !== job.id + "/" + q.number)) {
-    live.open = busy || job.status === "failed" || ["doctor","configure-plan"].includes(job.operation);
+    live.open = busy || !!phase || job.status === "failed" || ["doctor", "configure-plan"].includes(job.operation);
     live.dataset.state = stateKey;
   }
   $("start").disabled = busy;
@@ -319,9 +321,27 @@ function renderJob() {
       }[job.status] || job.status)
     : "No operations have started yet.";
   if (job.truncated) $("job-state").textContent += " · Showing the most recent output.";
-  if ($("log").textContent !== job.log) $("log").textContent = job.log;
+  let label = phase?.label || "";
+  if (phase && job.status === "failed")
+    label = job.log ? "Source operation failed. See the operation log." : "Source operation failed.";
+  else if (job.status === "cancelled") label = "";
+  $("source-phase").hidden = !label;
+  if ($("source-label").textContent !== label) $("source-label").textContent = label;
+  $("source-bar").hidden = !(phase?.active && busy && !q);
+
+  const output = $("source-log"),
+    log = $("log");
+  if (phase) {
+    if (output.dataset.job !== String(job.id)) {
+      output.open = false;
+      output.dataset.job = String(job.id);
+    }
+    if (log.parentNode !== output) output.append(log);
+  } else if (log.parentNode === output) output.after(log);
+  output.hidden = !phase || !job.log;
+  if (log.textContent !== job.log) log.textContent = job.log;
   $("save").hidden = busy || !job.log;
-  $("log").hidden = !job.log;
+  log.hidden = !job.log;
   $("prompt").hidden = !q;
   if (q) {
     const key = job.id + "/" + q.number;

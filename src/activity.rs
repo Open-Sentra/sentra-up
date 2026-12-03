@@ -5,9 +5,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     cell::RefCell,
-    env, fs,
+    env,
+    ffi::OsString,
+    fs,
     os::unix::fs::{DirBuilderExt, MetadataExt},
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -70,22 +72,28 @@ fn process_key(pid: u32) -> Option<String> {
             .trim()
     ))
 }
-pub(crate) fn state_directory() -> Result<std::path::PathBuf> {
+fn state_root(uid: libc::uid_t, var: impl Fn(&'static str) -> Option<OsString>) -> Result<PathBuf> {
     // Privileged invocations must never follow an operator-controlled state path.
-    let root = if unsafe { libc::geteuid() } == 0 {
-        std::path::PathBuf::from("/root/.local/state")
-    } else {
-        env::var_os("XDG_STATE_HOME")
-            .map(std::path::PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| {
-                env::var_os("HOME")
-                    .map(std::path::PathBuf::from)
-                    .filter(|p| p.is_absolute())
-                    .map(|p| p.join(".local/state"))
-            })
-            .context("Could not locate the user state directory for history.")?
-    };
+    if uid == 0 {
+        return Ok(PathBuf::from(if cfg!(target_os = "macos") {
+            "/private/var/root/Library/Application Support"
+        } else {
+            "/root/.local/state"
+        }));
+    }
+    let absolute = |key| var(key).map(PathBuf::from).filter(|p| p.is_absolute());
+    absolute("XDG_STATE_HOME")
+        .or_else(|| absolute("HOME").map(|p| p.join(".local/state")))
+        .context("Could not locate the user state directory for history.")
+}
+pub(crate) fn state_directory() -> Result<PathBuf> {
+    let uid = unsafe { libc::geteuid() };
+    let root = state_root(uid, env::var_os)?;
+    if cfg!(target_os = "macos") && uid == 0 {
+        for ancestor in root.ancestors() {
+            crate::host::trusted(Path::new("/"), ancestor)?;
+        }
+    }
     let dir = root.join("sentra-up");
     fs::DirBuilder::new()
         .recursive(true)
@@ -93,7 +101,7 @@ pub(crate) fn state_directory() -> Result<std::path::PathBuf> {
         .create(&dir)?;
     let meta = fs::symlink_metadata(&dir)?;
     ensure!(
-        meta.is_dir() && meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o077 == 0,
+        meta.is_dir() && meta.uid() == uid && meta.mode() & 0o077 == 0,
         "Only the current user may access the history directory: {}",
         dir.display()
     );
@@ -425,4 +433,41 @@ pub fn detail(db: &Journal, id: i64) -> Result<Value> {
     Ok(
         json!({"operation":op,"events":db.events(&Filter{operation:Some(id),..Default::default()},true)?}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn root_history_ignores_environment() {
+        let root = state_root(0, |key| panic!("root must not read {key}")).unwrap();
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            root,
+            Path::new("/private/var/root/Library/Application Support")
+        );
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(root, Path::new("/root/.local/state"));
+    }
+
+    #[test]
+    fn user_history_keeps_existing_paths() {
+        let resolve = |xdg: &str, home: &str| {
+            state_root(501, |key| match key {
+                "XDG_STATE_HOME" => Some(xdg.into()),
+                "HOME" => Some(home.into()),
+                _ => None,
+            })
+        };
+        assert_eq!(
+            resolve("/state", "/home/user").unwrap(),
+            Path::new("/state")
+        );
+        assert_eq!(
+            resolve("relative", "/home/user").unwrap(),
+            Path::new("/home/user/.local/state")
+        );
+        assert!(resolve("relative", "relative").is_err());
+    }
 }

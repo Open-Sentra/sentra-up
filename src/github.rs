@@ -152,7 +152,12 @@ impl Github {
         )?;
         Ok(serde_json::from_slice(&buffer)?)
     }
-    pub fn clone_missing(&self, root: &Path, engine: &Engine) -> Result<()> {
+    pub fn clone_missing(
+        &self,
+        root: &Path,
+        engine: &Engine,
+        output: terminal::BuildOutput<'_>,
+    ) -> Result<()> {
         let (dest, state) = catalog::source_entry(root, engine);
         if dest.try_exists()? {
             ensure!(
@@ -160,21 +165,24 @@ impl Github {
                 "Directory exists but contains no Git repository: {}",
                 dest.display()
             );
-            self.progress(format_args!(
-                "Using existing repository: {}",
-                terminal::field(dest.display())
-            ));
+            output.note(
+                format_args!(
+                    "Using existing repository: {}",
+                    terminal::field(dest.display())
+                ),
+                self.progress_to_stderr,
+            )?;
             return Ok(());
         }
         let scratch = TempDir::new_in(root)?;
         let checkout = scratch.path().join("checkout");
         let remote = format!("{ORG}/{}", engine.project);
-        self.progress(format_args!(
-            "{remote} → {}",
-            terminal::field(dest.display())
-        ));
+        output.note(
+            format_args!("{remote} → {}", terminal::field(dest.display())),
+            self.progress_to_stderr,
+        )?;
         if self.authenticated {
-            terminal::build_tool(
+            output.run(
                 Command::new("gh")
                     .args(["repo", "clone", &format!("github.com/{remote}")])
                     .arg(&checkout)
@@ -182,7 +190,7 @@ impl Github {
                 true,
             )?;
         } else {
-            terminal::build_tool(
+            output.run(
                 Command::new("git")
                     .args(["clone", "--", &format!("https://github.com/{remote}.git")])
                     .arg(&checkout)

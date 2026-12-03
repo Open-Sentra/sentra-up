@@ -6,7 +6,7 @@
   </picture>
 </h1>
 
-Sentra Up installs and operates Sentra engines on Linux. Download a prebuilt engine from GitHub Releases or build one from source. The command line, interactive console and local web panel all support the same installation workflow.
+<!--Sentra Up installs and operates Sentra engines on Linux. Download a prebuilt engine from GitHub Releases or build one from source. The command line, interactive console and local web panel all support the same installation workflow.-->
 
 [Installation](#install-sentra-up) · [Console](#interactive-console) · [Choosing a package](#choose-an-engine-package) · [VS Code](#vs-code) · [Zed](#zed) · [Web panel](#web-panel) · [Manager walkthrough](#install-manager) · [Engine management](#manage-all-four-engines) · [Troubleshooting](#troubleshooting)
 
@@ -14,7 +14,7 @@ Sentra Up installs and operates Sentra engines on Linux. Download a prebuilt eng
 
 The **build machine** needs Git, Rust 1.89 or later, Cargo and a C compiler. The **service host** needs Linux, systemd, administrator privileges and the runtime dependencies of the engines you select. Sentra Up bundles SQLite support for the web panel and activity log.
 
-Clone the repository and build the tool in a Linux terminal. If you have already cloned it, start with the `cargo build` command in your `sentra-up` directory.
+Clone the repository and build the controller in a Linux or macOS terminal. If you have already cloned it, start with the `cargo build` command in your `sentra-up` directory.
 
 ```bash
 git clone https://github.com/Open-Sentra/sentra-up.git
@@ -23,7 +23,9 @@ cargo build --locked --release
 sudo ./target/release/sentra-up setup
 ```
 
-`setup` installs the executable at `/usr/local/bin/sentra-up`, creates the `sentraup` alias and enables the management socket and service. If you built on a separate machine, copy the binary to a compatible host and run the setup step there.
+`setup` detects the operating system. On both Linux and macOS it installs `/usr/local/bin/sentra-up`, the `sentraup` alias, and the bundled VS Code extension. On **macOS**, run `sentra-up --version` or `sentra-up plan tap` to check the CLI. No background service is installed. Engine services require a Linux host with systemd (for example, a Linux VM). To update the macOS CLI, rebuild from source and run `sudo ./target/release/sentra-up setup --upgrade`.
+
+On **Linux**, setup also enables the management socket and service. Check them with:
 
 ```bash
 systemctl is-active sentra-up.socket
@@ -52,7 +54,7 @@ sha256sum --ignore-missing --check SHA256SUMS &&
   sudo "./$asset" setup
 ```
 
-On opening an interactive console, Sentra Up checks for a newer stable release. The version line shows both versions, for example `v0.6.0 · Update available: v0.6.1`. Enter `y` to install and reopen the console, or press Enter to keep the current version. `clear` keeps the version notice and does not repeat the question. Redirected console sessions skip this startup check. Without a network connection the console remains usable. Set `SENTRAUP_NO_UPDATE_CHECK=1` to skip automatic checks.
+On Linux, opening an interactive console checks for a newer stable release. The version line shows both versions, for example `v0.6.0 · Update available: v0.6.1`. Enter `y` to install and reopen the console, or press Enter to keep the current version. `clear` keeps the version notice and does not repeat the question. Redirected console sessions skip this startup check. Without a network connection the console remains usable. Set `SENTRAUP_NO_UPDATE_CHECK=1` to skip automatic checks.
 
 | Task | Linux terminal | Interactive console |
 | --- | --- | --- |
@@ -113,7 +115,7 @@ The **Workspace** table shows the engine repositories under the source directory
 - **Find a command.** `help` groups commands by function. `help get` shows the actual options. Press Tab to complete a command, engine, option or local path. For example, Tab completes `get phy` to `get physics` and `get physics --from re` to `get physics --from release`. Press Enter to execute.
 - **Recall history.** Use the arrow keys to recall commands or Ctrl+R to search. History is held in session memory. Commands with free-form arguments or file paths are excluded. `clear` clears the screen and history and returns to the welcome screen.
 - **Choose a source.** Enter `menu` or `get tap` without a source. Navigate with the arrow keys and press Enter to select. **Return to console** is initially selected. Esc and Ctrl+C cancel. Plain terminals use a numbered prompt. Building and installing each require a separate confirmation.
-- **Read progress.** `[RUN ]` marks the start of a stage, `[ OK ]` its success and `[FAIL]` a failure. `[WAIT]` means confirmation is pending and `[SKIP]` marks a skipped step. Downloads count bytes written. SHA-256 verification runs separately. Builds show the output of the engine’s build tools.
+- **Read progress.** `[RUN ]` marks the start of a stage, `[ OK ]` its success and `[FAIL]` a failure. `[WAIT]` means confirmation is pending and `[SKIP]` marks a skipped step. Downloads count bytes written. SHA-256 verification runs separately. When you choose source, `==> Preparing TAP` (for example) shows a moving bar rather than scrolling Git and Cargo output. The bar does not estimate a percentage. `Installing` appears only after approval; prompts, including administrator authorization, keep the terminal. If a tool fails, the error points to a private diagnostic log. In the web panel, expand **Operation log** for details. The standalone `build` and `prepare` commands still stream tool output.
 - **Open project links.** GitHub, Documentation, Releases and License are clickable in supported terminals. `links` prints copyable URLs. `github --url` prints the organization address.
 
 <details>

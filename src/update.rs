@@ -19,6 +19,15 @@ const DOWNLOAD: &str = "https://github.com/Open-Sentra/sentra-up/releases/downlo
 const INSTALLED: &str = "/usr/local/bin/sentra-up";
 const MAX_BINARY: u64 = 128 << 20;
 pub const CURRENT: &str = env!("SENTRAUP_VERSION");
+pub const BINARY_UPDATES_SUPPORTED: bool = cfg!(target_os = "linux");
+
+fn require_binary_updates() -> Result<()> {
+    ensure!(
+        BINARY_UPDATES_SUPPORTED,
+        "Controller release binaries are Linux-only. To update on this platform, rebuild sentra-up from source for your native system."
+    );
+    Ok(())
+}
 
 #[derive(Clone, Copy, Serialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -136,6 +145,7 @@ fn candidate(meta: Metadata, current: &Version, arch: &str) -> Result<Option<Rel
 }
 
 pub fn check() -> Result<Option<Release>> {
+    require_binary_updates()?;
     let mut body = Vec::new();
     fetch(API, 2 << 20, "4", &mut body)?;
     candidate(
@@ -181,6 +191,7 @@ fn verify(path: &Path, asset: &Asset) -> Result<()> {
 }
 
 pub fn install(release: &Release) -> Result<PathBuf> {
+    require_binary_updates()?;
     let exe = env::current_exe()?;
     let installed = exe == Path::new(INSTALLED);
     if installed || unsafe { libc::geteuid() } == 0 {
@@ -263,6 +274,19 @@ pub fn run(action: Action, expected: Option<&str>) -> Result<Option<PathBuf>> {
         _ => {
             report(release.as_ref());
             Ok(None)
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_updates_direct_macos_users_to_source() {
+        for action in [Action::Check, Action::Apply] {
+            let err = run(action, None).unwrap_err();
+            assert!(err.to_string().contains("rebuild sentra-up from source"));
         }
     }
 }

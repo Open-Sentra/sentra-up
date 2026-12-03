@@ -1,4 +1,7 @@
-use crate::catalog::{self, Engine};
+use crate::{
+    catalog::{self, Engine},
+    console::terminal::BuildOutput,
+};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -199,13 +202,20 @@ pub fn output_directory(root: &Path, out: &Path) -> Result<PathBuf> {
     }
     Ok(out)
 }
-pub fn build(root: &Path, out: &Path, e: &Engine, version: &str, reuse: bool) -> Result<PathBuf> {
+pub fn build(
+    root: &Path,
+    out: &Path,
+    e: &Engine,
+    version: &str,
+    reuse: bool,
+    output: BuildOutput<'_>,
+) -> Result<PathBuf> {
     crate::activity::step(&format!("Preparing {} package version {}.", e.id, version));
     let (src, sha, lock) = commit(root, e)?;
     let out = output_directory(root, out)?;
     let work = TempDir::new_in(&out)?;
     let checkout = work.path().join("source");
-    crate::console::terminal::build_tool(
+    output.run(
         Command::new("git")
             .args(["clone", "--quiet", "--no-local", "--no-checkout", "--"])
             .arg(&src)
@@ -267,7 +277,10 @@ pub fn build(root: &Path, out: &Path, e: &Engine, version: &str, reuse: bool) ->
         &out.join("plans").join(format!("{plan_id}.json")),
         &plan_bytes,
     )?;
-    eprintln!("building {} at {} ({version})", e.id, &sha[..12]);
+    output.note(
+        format_args!("building {} at {} ({version})", e.id, &sha[..12]),
+        true,
+    )?;
     // Obtain static service inputs from the committed tree before the build runs.
     let pkg = work.path().join(&id);
     for rel in outputs.iter().filter(|rel| !rel.starts_with("target/")) {
@@ -282,7 +295,7 @@ pub fn build(root: &Path, out: &Path, e: &Engine, version: &str, reuse: bool) ->
         fs::copy(file, target)?;
     }
     let target = work.path().join("target");
-    crate::console::terminal::build_tool(
+    output.run(
         Command::new("cargo")
             .args(args)
             .env("CARGO_TARGET_DIR", &target)

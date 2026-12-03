@@ -17,6 +17,7 @@ use std::{
     process::Command,
 };
 use tempfile::{NamedTempFile, TempDir};
+mod macos;
 mod publish;
 use publish::{publish, Inventory, Publication};
 mod tap_rules;
@@ -103,6 +104,9 @@ fn directories(p: &Path, mode: u32) -> Result<()> {
     Ok(())
 }
 pub(crate) fn lock(root: &Path) -> Result<File> {
+    lock_in(root, STATE)
+}
+fn lock_in(root: &Path, state: &str) -> Result<File> {
     // Host install commands run in a dedicated single-threaded CLI process.
     // Keep newly created system directories traversable and administrator-owned
     // regardless of the developer or sudo session's umask.
@@ -110,9 +114,16 @@ pub(crate) fn lock(root: &Path) -> Result<File> {
         libc::umask(0o022);
     }
 
-    let state = destination(root, STATE)?;
-    directories(&state, 0o700)?;
-    let lock = destination(root, "/var/lib/sentra-up/install.lock")?;
+    directories(&destination(root, state)?, 0o700)?;
+    let lock = destination(root, &format!("{state}/install.lock"))?;
+    if state == macos::STATE && lock.try_exists()? {
+        let m = fs::symlink_metadata(&lock)?;
+        ensure!(
+            m.is_file() && m.nlink() == 1 && m.mode() & 0o7777 == 0o600,
+            "invalid controller lock: {}",
+            lock.display()
+        );
+    }
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -136,9 +147,14 @@ fn fingerprint(root: &Path, p: &Path, mode: u32, digest: &str) -> Result<()> {
 const CLI_PATH: &str = "/usr/local/bin/sentra-up";
 
 pub fn setup(root: &Path, upgrade: bool) -> Result<()> {
-    crate::activity::step(&format!("Preparing the management service under {root:?}."));
+    let (linux, state, description) = match env::consts::OS {
+        "linux" => (true, STATE, "management service"),
+        "macos" => (false, macos::STATE, "macOS controller CLI"),
+        os => anyhow::bail!("Controller setup is not supported on {os}; use macOS or Linux."),
+    };
+    crate::activity::step(&format!("Preparing the {description} under {root:?}."));
     let root = root_path(root)?;
-    let _lock = lock(&root)?;
+    let _lock = lock_in(&root, state)?;
     let exe = env::current_exe()?;
     let dest = destination(&root, CLI_PATH)?;
     let dir = dest.parent().unwrap();
@@ -146,7 +162,14 @@ pub fn setup(root: &Path, upgrade: bool) -> Result<()> {
     let have_alias = match fs::symlink_metadata(&alias) {
         Ok(meta) => {
             ensure!(
-                meta.is_symlink() && fs::read_link(&alias)? == Path::new("sentra-up"),
+                meta.is_symlink() && {
+                    let target = fs::read_link(&alias)?;
+                    if linux {
+                        target == Path::new("sentra-up")
+                    } else {
+                        target.as_os_str() == "sentra-up" && (!live(&root) || meta.uid() == 0)
+                    }
+                },
                 "existing path conflicts: {}",
                 alias.display()
             );
@@ -155,58 +178,16 @@ pub fn setup(root: &Path, upgrade: bool) -> Result<()> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => false,
         Err(err) => return Err(err.into()),
     };
-    let units = [
-        Entry::text(
-            include_str!("../packaging/sentra-up.socket"),
-            "/etc/systemd/system/sentra-up.socket",
-        ),
-        Entry::text(
-            include_str!("../packaging/sentra-up.service"),
-            "/etc/systemd/system/sentra-up.service",
-        ),
-    ];
     let extension = Entry::text(crate::vscode::VSIX, crate::vscode::PATH);
-    if upgrade && dest.try_exists()? {
-        let metadata = fs::symlink_metadata(&dest)?;
-        ensure!(
-            metadata.is_file() && metadata.nlink() == 1 && metadata.mode() & 0o7777 == 0o755,
-            "unexpected installed executable: {}",
-            dest.display()
-        );
-        // Only replace a controller from an existing installation of our system service.
-        for unit in &units {
-            fingerprint(
-                &root,
-                &destination(&root, &unit.dest)?,
-                unit.mode,
-                &unit.digest()?,
-            )?;
-        }
-        publish(&root, vec![extension])?;
-        if hash(&exe)? != hash(&dest)? {
-            let mut tmp = NamedTempFile::new_in(dir)?;
-            io::copy(&mut File::open(exe)?, &mut tmp)?;
-            tmp.as_file()
-                .set_permissions(fs::Permissions::from_mode(0o755))?;
-            tmp.persist(&dest)?;
-        }
+    if linux {
+        install_linux_controller(&root, exe, &dest, extension, upgrade)?;
     } else {
-        let mut entries = vec![Entry::file(exe, CLI_PATH, 0o755), extension];
-        entries.extend(units);
-        publish(&root, entries)
-            .context("controller setup (use setup --upgrade for a previous installation)")?;
-    }
-    for e in crate::catalog::ENGINES {
-        let file = destination(&root, &receipt(e))?;
-        if file.try_exists()? {
-            let old: Receipt = serde_json::from_slice(&fs::read(file)?)?;
-            crate::release_set::publish_installed(&root, e.id, &old.release_id, None)?;
-        }
+        macos::install(&root, &exe, extension, upgrade)?;
     }
     if !have_alias {
         std::os::unix::fs::symlink("sentra-up", &alias)?;
     }
-    if live(&root) {
+    if linux && live(&root) {
         checked(systemctl().arg("daemon-reload"))?;
         checked(systemctl().args(["enable", "--now", "sentra-up.socket", "sentra-up.service"]))?;
         if upgrade {
@@ -217,6 +198,66 @@ pub fn setup(root: &Path, upgrade: bool) -> Result<()> {
         "installed sentra-up and sentraup in {}",
         crate::console::terminal::field(root.display())
     );
+    if !linux {
+        println!("macOS: controller CLI and VS Code extension bundle only. Engines require Linux with systemd.");
+    }
+    Ok(())
+}
+
+fn install_linux_controller(
+    root: &Path,
+    exe: PathBuf,
+    dest: &Path,
+    extension: Entry,
+    upgrade: bool,
+) -> Result<()> {
+    let units = [
+        Entry::text(
+            include_str!("../packaging/sentra-up.socket"),
+            "/etc/systemd/system/sentra-up.socket",
+        ),
+        Entry::text(
+            include_str!("../packaging/sentra-up.service"),
+            "/etc/systemd/system/sentra-up.service",
+        ),
+    ];
+    if upgrade && dest.try_exists()? {
+        let metadata = fs::symlink_metadata(dest)?;
+        ensure!(
+            metadata.is_file() && metadata.nlink() == 1 && metadata.mode() & 0o7777 == 0o755,
+            "unexpected installed executable: {}",
+            dest.display()
+        );
+        // Only replace a controller from an existing installation of our system service.
+        for unit in &units {
+            fingerprint(
+                root,
+                &destination(root, &unit.dest)?,
+                unit.mode,
+                &unit.digest()?,
+            )?;
+        }
+        publish(root, vec![extension])?;
+        if hash(&exe)? != hash(dest)? {
+            let mut tmp = NamedTempFile::new_in(dest.parent().unwrap())?;
+            io::copy(&mut File::open(exe)?, &mut tmp)?;
+            tmp.as_file()
+                .set_permissions(fs::Permissions::from_mode(0o755))?;
+            tmp.persist(dest)?;
+        }
+    } else {
+        let mut entries = vec![Entry::file(exe, CLI_PATH, 0o755), extension];
+        entries.extend(units);
+        publish(root, entries)
+            .context("controller setup (use setup --upgrade for a previous installation)")?;
+    }
+    for e in crate::catalog::ENGINES {
+        let file = destination(root, &receipt(e))?;
+        if file.try_exists()? {
+            let old: Receipt = serde_json::from_slice(&fs::read(file)?)?;
+            crate::release_set::publish_installed(root, e.id, &old.release_id, None)?;
+        }
+    }
     Ok(())
 }
 #[derive(Serialize, Deserialize)]

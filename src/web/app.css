@@ -685,6 +685,15 @@ pre {
   overflow-wrap: anywhere;
   font-size: 0.8rem;
 }
+#source-label,
+#source-phase:not([hidden]) + #prompt label {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#source-bar {
+  width: 100%;
+  accent-color: var(--accent);
+}
 #log {
   max-height: 22rem;
   overflow: auto;
