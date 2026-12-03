@@ -137,12 +137,24 @@ fn input(text: &str, default: &str) -> Result<String> {
 }
 pub(crate) fn validate_web_env(content: &[u8]) -> Result<()> {
     let mut fields = std::collections::BTreeSet::new();
+    let mut http_port = 8095;
+    let mut browser_port = None;
     for line in std::str::from_utf8(content)?.lines() {
         let (key, value) = line.split_once('=').context("Expected a Web setting")?;
         let valid = match key {
             "WEB_UID" => value.parse::<u32>().is_ok_and(|v| v > 0),
             "WEB_TENANT" => ident(value),
-            "WEB_HTTP_PORT" => value.parse::<u16>().is_ok_and(|v| v >= 1024),
+            "WEB_HTTP_PORT" | "WEB_MANAGER_BROWSER_PORT" => {
+                let port: u16 = value.parse().context("Invalid Web port")?;
+                if key == "WEB_HTTP_PORT" {
+                    http_port = port;
+                } else {
+                    browser_port = Some(port);
+                }
+                port.to_string() == value && port > 0 && (key != "WEB_HTTP_PORT" || port >= 1024)
+            }
+            "WEB_MANAGER_BROWSER_ORIGIN" => url::Url::parse(value)
+                .is_ok_and(|u| u.scheme() == "https" && u.origin().ascii_serialization() == value),
             _ => false,
         };
         ensure!(
@@ -153,6 +165,14 @@ pub(crate) fn validate_web_env(content: &[u8]) -> Result<()> {
     ensure!(
         fields.contains("WEB_UID") && fields.contains("WEB_TENANT"),
         "Set WEB_UID and WEB_TENANT"
+    );
+    ensure!(
+        browser_port != Some(http_port),
+        "Manager and Web ports must differ"
+    );
+    ensure!(
+        !fields.contains("WEB_MANAGER_BROWSER_ORIGIN") || browser_port.is_some(),
+        "A browser origin requires a Manager browser port"
     );
     Ok(())
 }
@@ -457,9 +477,6 @@ fn selection(cli: &Cli, o: &Options) -> Result<Preview> {
         {
             continue;
         }
-        if e.docker() && s.origin.is_some() {
-            blockers.push("Sentra Web requires the local Manager Unix socket profile.".into());
-        }
         if candidates.len() != 1 {
             blockers.push(format!(
                 "{}: {} matching native packages. Select one with --package PATH.",
@@ -481,6 +498,16 @@ fn selection(cli: &Cli, o: &Options) -> Result<Preview> {
                         "Invalid native package for {}",
                         e.id
                     );
+                    if e.docker() && s.origin.is_some() {
+                        let compose =
+                            fs::read_to_string(p.join(e.project).join("backend/compose.yaml"))?;
+                        if !compose
+                            .lines()
+                            .any(|line| line == "x-sentra-manager-api: 1")
+                        {
+                            blockers.push("The selected Web package requires the local Manager Unix socket profile.".into());
+                        }
+                    }
                     ensure!(
                         v.architecture(p)? == std::env::consts::ARCH,
                         "Incompatible package architecture for {}",

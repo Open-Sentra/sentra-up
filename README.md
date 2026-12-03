@@ -216,7 +216,7 @@ Once the readiness check succeeds, run `sudo sentra-up enable control-plane` if 
 
 ## Sentra Web in Docker
 
-The `web` component comes from `Open-Sentra/sentra-web`. Its package carries the Linux application image, PostgreSQL 16 and Redis 7 for the selected architecture. The systemd unit controls Docker Compose. Nginx, PHP-FPM, the collector, scheduled maintenance and both stores run in containers. The HTTP reader listens on `127.0.0.1:8095`. Only the collector mounts the Manager Unix socket directory and joins its group.
+The `web` component comes from `Open-Sentra/sentra-web`. Its package carries the Linux application image, PostgreSQL 16 and Redis 7 for the selected architecture. The systemd unit controls Docker Compose. Nginx, PHP-FPM, the collector, scheduled maintenance and both stores run in containers. The HTTP reader listens on `127.0.0.1:8095`. Web packages with the Full Manager API expose the native operations under `/manager` and the combined contract at `/openapi.json`. The collector and HTTP gateway use the local Manager socket. The gateway verifies the local calling user before forwarding operations.
 
 ```bash
 pkg=$(sentra-up prepare web --from source --version 0.1.0 | jq -r .path)
@@ -227,7 +227,7 @@ sudo sentra-up status web
 curl -fsS http://127.0.0.1:8095/api/v1/visibility
 ```
 
-The installer uses the operator UID and tenant from the existing local Manager profile. For a standalone installation pass a two-line `--config` with `WEB_UID` and `WEB_TENANT`. A published `sentra-up-web-linux-<arch>.tar.gz` can be prepared with `--from release`; the source build requires Docker Engine and Compose on Linux. The archive includes the images for disconnected installations. Once installed, `start all` starts Web last and `stop all` stops it first. `sudo sentra-up enable web` enables startup at boot. Existing four-engine release sets remain usable. Before switching a host-based Web installation, follow the database adoption steps in the Web repository. [Sentra Web](https://github.com/Open-Sentra/sentra-web)
+The installer uses the operator UID and tenant from the existing Manager profile. In the browser-session profile it also selects the local Manager port and registered HTTPS origin for compatible Web packages. A standalone `--config` takes `WEB_UID` and `WEB_TENANT` and can select `WEB_MANAGER_BROWSER_PORT` and `WEB_MANAGER_BROWSER_ORIGIN`. A published `sentra-up-web-linux-<arch>.tar.gz` can be prepared with `--from release`. A source build requires Docker Engine and Compose on Linux. The archive includes the images for disconnected installations. Once installed, `start all` starts Web last and `stop all` stops it first. `sudo sentra-up enable web` enables startup at boot. Existing four-engine release sets remain usable. Before switching a host-based Web installation, follow the database adoption steps in the Web repository. [Sentra Web](https://github.com/Open-Sentra/sentra-web)
 
 ## Manage engines
 

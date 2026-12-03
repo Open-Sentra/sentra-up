@@ -1,5 +1,17 @@
 use super::*;
 
+#[test]
+fn web_browser_manager_has_a_distinct_local_port() {
+    let config = "WEB_UID=1000\nWEB_TENANT=default\n";
+    assert!(validate_web_env(format!("{config}WEB_MANAGER_BROWSER_PORT=9080").as_bytes()).is_ok());
+    for value in ["8095", "0", "65536", "outside.example:9080"] {
+        assert!(
+            validate_web_env(format!("{config}WEB_MANAGER_BROWSER_PORT={value}").as_bytes())
+                .is_err()
+        );
+    }
+}
+
 fn settings() -> Settings {
     Settings {
         interface: "enp7s0".into(),
@@ -138,6 +150,9 @@ fn host_profile_renders_operator_and_network_into_separate_files() -> Result<()>
     p.settings.appliance_id = Some("site-1".into());
     let files = render::settings(&p, &packages, &root, host::TapRules::Packaged)?;
     let m = toml(&files["/etc/sentra/sentra-manager.toml"])?;
+    assert!(files[render::WEB_CONFIG].contains(
+        "WEB_MANAGER_BROWSER_PORT=8090\nWEB_MANAGER_BROWSER_ORIGIN=https://console.example.org\n"
+    ));
     assert_eq!(m["auth"]["public_origin"], "https://console.example.org");
     assert_eq!(
         m["security"]["cors"]["allowed_origins"][0],

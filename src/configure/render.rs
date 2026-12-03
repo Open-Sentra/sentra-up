@@ -118,7 +118,14 @@ pub(super) fn web_config(s: &Settings) -> Result<String> {
         s.uid > 0 && super::ident(&s.tenant),
         "Web requires a valid Manager tenant and operator UID"
     );
-    Ok(format!("WEB_UID={}\nWEB_TENANT={}\n", s.uid, s.tenant))
+    let mut config = format!("WEB_UID={}\nWEB_TENANT={}\n", s.uid, s.tenant);
+    if let Some(origin) = &s.origin {
+        config.push_str(&format!(
+            "WEB_MANAGER_BROWSER_PORT=8090\nWEB_MANAGER_BROWSER_ORIGIN={origin}\n"
+        ));
+    }
+    super::validate_web_env(config.as_bytes())?;
+    Ok(config)
 }
 pub(super) const LOCAL_MANAGER: &str = "/etc/sentra/manager-local-cli.toml";
 
