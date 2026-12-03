@@ -200,7 +200,11 @@ fn eval(
         from, component, ..
     }) = &mut child.cmd
     {
-        if from.is_none() && term.controls && term.color != terminal::Color::Plain {
+        if from.is_none()
+            && term.controls
+            && term.color != terminal::Color::Plain
+            && cfg!(target_os = "linux")
+        {
             catalog::selection(component)?;
             *from = menu::choose(term)?;
             if from.is_none() {
@@ -338,7 +342,7 @@ pub fn open(cli: &Cli) -> Result<()> {
             let input = if std::mem::take(&mut welcome) {
                 match line.trim() {
                     "1" => "get --from release",
-                    "2" => "get --from source",
+                    "2" if cfg!(target_os = "linux") => "get --from source",
                     _ => &line,
                 }
             } else {

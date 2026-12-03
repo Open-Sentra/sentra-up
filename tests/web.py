@@ -22,7 +22,12 @@ class Panel:
         self.new_console()
         self.token = ""
         self.password = secrets.token_urlsafe(24)
-        self.open()
+        try:
+            self.open()
+        except BaseException:
+            self.proc.kill()
+            self.proc.wait()
+            raise
 
     def new_console(self):
         self.proc = subprocess.Popen(
@@ -45,6 +50,8 @@ class Panel:
         password_hint = False
         for line in self.proc.stdout:
             assert self.password not in line
+            if "sentra-up:" in line or "[FAIL]" in line:
+                raise AssertionError(f"panel startup failed: {line.strip()}")
             if "Enter a password of at least 8 characters." in line:
                 password_hint = True
             assert "Web panel is running:" not in line, "previous panel still running"

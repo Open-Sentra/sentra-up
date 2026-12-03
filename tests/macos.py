@@ -26,6 +26,9 @@ def exercise(cli, archive, root):
         [image / "usr/local/bin/sentraup", "--version"], text=True)
     assert not (image / "etc/systemd").exists()
     assert json.loads(run("plan", "tap"))[0]["id"] == "tap"
+    menu = subprocess.run([cli], input="menu\nn\nexit\n", capture_output=True, text=True,
+                          check=True, timeout=15).stdout
+    assert "Download published Linux engine packages" in menu and "Build from source" not in menu
 
     for args in (["build", "tap", "--version", "1.0.0"],
                  ["prepare", "tap", "--from", "source", "--version", "1.0.0"]):

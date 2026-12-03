@@ -253,6 +253,12 @@ pub fn get(cli: &Cli, component: &str, from: Option<Source>, root: &Path) -> Res
     describe(&engines, &dir);
     let mode = match from {
         Some(mode) => mode,
+        None if !cfg!(target_os = "linux") => {
+            if !yes("Download published Linux engine packages from GitHub Releases?")? {
+                return Ok(());
+            }
+            Source::Release
+        }
         None => loop {
             println!("  1  Download from GitHub Releases\n  2  Clone missing repositories and use local sources");
             match ask("Selection [Enter to return to the console]:")?
@@ -291,7 +297,9 @@ pub fn get(cli: &Cli, component: &str, from: Option<Source>, root: &Path) -> Res
                     }
                     Err(err) => {
                         eprintln!("{}: {}", e.id, terminal::diagnostic(&format!("{err:#}")));
-                        progress::event(State::Warn, "A source build is available");
+                        if cfg!(target_os = "linux") {
+                            progress::event(State::Warn, "A source build is available");
+                        }
                         missing.push(e);
                     }
                 }
