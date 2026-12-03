@@ -81,7 +81,11 @@ fn cmd(dir: &Path, program: &str, args: &[&str]) -> Result<String> {
 fn commit(root: &Path, e: &Engine) -> Result<(PathBuf, String, String)> {
     let src = catalog::checkout(root, e);
     ensure!(
-        src.canonicalize()? == src
+        src.canonicalize().with_context(|| format!(
+            "Cannot open the {} checkout at {}. Use workspace to check the source directory.",
+            e.id,
+            src.display()
+        ))? == src
             && Path::new(&cmd(&src, "git", &["rev-parse", "--show-toplevel"])?) == src,
         "expected independent checkout {}",
         src.display()
@@ -93,7 +97,7 @@ fn commit(root: &Path, e: &Engine) -> Result<(PathBuf, String, String)> {
             &["status", "--porcelain", "--untracked-files=normal"]
         )?
         .is_empty(),
-        "dirty checkout: {}",
+        "dirty checkout: {}. Check git status in this repository. The build uses a clean, committed revision.",
         src.display()
     );
     cmd(&src, "git", &["ls-files", "--error-unmatch", e.lockfile()])?;

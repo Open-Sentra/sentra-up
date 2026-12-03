@@ -4,6 +4,8 @@ pub(crate) mod progress;
 mod prompt;
 mod registry;
 mod renderer;
+pub(crate) use renderer::section;
+pub(crate) mod service_view;
 pub(crate) mod terminal;
 
 use crate::{acquire, catalog, checked, dispatch, github::ORG_URL, web, Cli, Cmd};
@@ -212,17 +214,22 @@ fn eval(
             }
         }
     }
-    let label = child.cmd.as_ref().and_then(|cmd| match cmd {
-        Cmd::Install { .. } => Some("Package installation".to_owned()),
-        Cmd::Build { component, .. } => Some(format!("Build · {component}")),
-        Cmd::Verify { .. } => Some("Package integrity".to_owned()),
-        Cmd::Start { component }
-        | Cmd::Stop { component }
-        | Cmd::Enable { component }
-        | Cmd::Disable { component }
-        | Cmd::Status { component } => Some(format!("Service · {first} {component}")),
+    let label = match &child.cmd {
+        Some(Cmd::Install { .. }) => Some("Package installation".to_owned()),
+        Some(Cmd::Build { component, .. }) => Some(format!("Build · {component}")),
+        Some(Cmd::Verify { .. }) => Some("Package integrity".to_owned()),
+        Some(
+            Cmd::Start { component }
+            | Cmd::Stop { component }
+            | Cmd::Enable { component }
+            | Cmd::Disable { component }
+            | Cmd::Status { component },
+        ) => {
+            catalog::selection(component)?;
+            Some(format!("Service · {first} {component}"))
+        }
         _ => None,
-    });
+    };
     let execute = || -> Result<()> {
         match &child.cmd {
             Some(Cmd::Console | Cmd::Serve | Cmd::WebWorker) | None => {
@@ -242,16 +249,56 @@ fn eval(
         Ok(())
     };
     if let Some(label) = label {
-        progress::stage(&label, execute)?;
+        progress::event(progress::State::Run, &label);
+        execute().with_context(|| label.clone())?;
+        progress::event(progress::State::Ok, &label);
     } else {
         execute()?;
     }
     Ok(Action::Continue)
 }
 
+fn remember_line(
+    editor: &mut Editor<Syntax, DefaultHistory>,
+    history: Option<&crate::activity::Journal>,
+    line: &str,
+) -> Result<()> {
+    if line.is_empty()
+        || line.len() > 4096
+        || line.starts_with(char::is_whitespace)
+        || matches!(line.trim(), "quit" | "exit" | "clear")
+        || terminal::clean(line) != line
+    {
+        return Ok(());
+    }
+    if editor.helper().is_some_and(|h| h.remember(line)) {
+        editor.add_history_entry(line)?;
+        if let Some(journal) = history {
+            if let Err(e) = journal.remember_command(line) {
+                eprintln!(
+                    "Could not save command history: {}",
+                    terminal::diagnostic(&e.to_string())
+                );
+            }
+        }
+    } else if let Ok(words) = shell_words::split(line) {
+        // Path-bearing commands are editable in this session. Never retain raw
+        // engine arguments or answers to prompts (including web credentials).
+        if let Ok(cli) = Cli::try_parse_from(std::iter::once("sentraup".to_owned()).chain(words)) {
+            if cli.cmd.is_some()
+                && !matches!(cli.cmd, Some(Cmd::Run { .. } | Cmd::Serve | Cmd::WebWorker))
+            {
+                editor.add_history_entry(line)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn open(cli: &Cli) -> Result<()> {
     let term = Terminal::detect();
     let registry = std::rc::Rc::new(Registry::new());
+    let mut history = None;
     let mut editor = if term.controls {
         let config = rustyline::Config::builder()
             .completion_type(rustyline::CompletionType::List)
@@ -261,6 +308,22 @@ pub fn open(cli: &Cli) -> Result<()> {
             color: term.color,
             registry: registry.clone(),
         }));
+        let saved = (|| -> Result<_> {
+            let journal = crate::activity::Journal::open()?;
+            for line in journal.console_history()? {
+                if editor.helper().is_some_and(|h| h.remember(&line)) {
+                    editor.add_history_entry(line)?;
+                }
+            }
+            Ok(journal)
+        })();
+        match saved {
+            Ok(journal) => history = Some(journal),
+            Err(e) => eprintln!(
+                "Command history is available for this session only: {}",
+                terminal::diagnostic(&e.to_string())
+            ),
+        }
         Some(editor)
     } else {
         None
@@ -319,9 +382,7 @@ pub fn open(cli: &Cli) -> Result<()> {
                 }
                 match edit.readline(term.prompt()) {
                     Ok(line) => {
-                        if edit.helper().is_some_and(|h| h.remember(&line)) {
-                            edit.add_history_entry(line.as_str())?;
-                        }
+                        remember_line(edit, history.as_ref(), &line)?;
                         line
                     }
                     Err(ReadlineError::Interrupted) => continue,
@@ -354,6 +415,9 @@ pub fn open(cli: &Cli) -> Result<()> {
                 Ok(Action::Restart) => {
                     if let Some(edit) = editor.as_mut() {
                         edit.clear_history()?;
+                        if let Some(journal) = &history {
+                            journal.clear_console_history()?;
+                        }
                     }
                     if term.controls {
                         terminal::clear_screen()?;
@@ -367,7 +431,7 @@ pub fn open(cli: &Cli) -> Result<()> {
                     } else {
                         "sentra-up:".into()
                     },
-                    terminal::clean(&format!("{e:#}"))
+                    terminal::error_detail(&format!("{e:#}"))
                 ),
             }
         }

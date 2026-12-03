@@ -162,11 +162,43 @@ impl Journal {
         db.execute_batch("PRAGMA foreign_keys=ON;
           CREATE TABLE IF NOT EXISTS operations(id INTEGER PRIMARY KEY, started INTEGER NOT NULL, ended INTEGER, channel TEXT NOT NULL,user TEXT NOT NULL,operation TEXT NOT NULL,target TEXT NOT NULL,status TEXT NOT NULL,inputs TEXT NOT NULL,pid INTEGER NOT NULL,process_key TEXT);
           CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,op INTEGER NOT NULL REFERENCES operations(id),time INTEGER NOT NULL,actor TEXT NOT NULL,kind TEXT NOT NULL,detail TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS console_history(id INTEGER PRIMARY KEY, line TEXT NOT NULL);
           CREATE INDEX IF NOT EXISTS event_op ON events(op,id);
           CREATE INDEX IF NOT EXISTS operation_status ON operations(status);")?;
         let journal = Self(Arc::new(Mutex::new(db)));
         journal.recover()?;
         Ok(journal)
+    }
+    pub fn console_history(&self) -> Result<Vec<String>> {
+        let db = self.0.lock().unwrap();
+        let mut stmt = db.prepare("SELECT line FROM console_history ORDER BY id")?;
+        let lines = stmt.query_map([], |r| r.get(0))?;
+        Ok(lines.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn remember_command(&self, line: &str) -> Result<()> {
+        let mut db = self.0.lock().unwrap();
+        let tx = db.transaction()?;
+        tx.execute(
+            "INSERT INTO console_history(line) SELECT ?1 WHERE ?1 IS NOT
+            (SELECT line FROM console_history ORDER BY id DESC LIMIT 1)",
+            [line],
+        )?;
+        tx.execute(
+            "DELETE FROM console_history WHERE id <=
+            (SELECT id FROM console_history ORDER BY id DESC LIMIT 1 OFFSET 100)",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn clear_console_history(&self) -> Result<()> {
+        self.0
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM console_history", [])?;
+        Ok(())
     }
     fn recover(&self) -> Result<()> {
         let mut db = self.0.lock().unwrap();

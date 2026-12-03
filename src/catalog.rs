@@ -385,10 +385,12 @@ pub fn package_assets(e: &Engine) -> impl Iterator<Item = &Asset> {
 }
 
 pub fn engine(name: &str) -> Result<&'static Engine> {
-    ENGINES
-        .iter()
-        .find(|e| e.id == name)
-        .ok_or_else(|| anyhow::anyhow!("unknown engine {name}"))
+    ENGINES.iter().find(|e| e.id == name).ok_or_else(|| {
+        anyhow::anyhow!(
+            "Unknown engine '{name}'. Available engines: {}.",
+            ENGINES.iter().map(|e| e.id).collect::<Vec<_>>().join(", ")
+        )
+    })
 }
 pub fn selection(name: &str) -> Result<Vec<&'static Engine>> {
     if name == "all" {

@@ -313,7 +313,7 @@ fn http(label: &str, url: &str, account: Option<&str>, socket: Option<&str>) -> 
         }
         quiet(c.args(["-q", "--noproxy", "*", "-fsS", "--max-time", "3", url]))
     })?;
-    println!("{label}: ready");
+    super::view::ready(label);
     Ok(())
 }
 pub(super) fn readiness(s: &Settings) -> Result<()> {
@@ -620,7 +620,7 @@ pub(super) fn apply(cli: &Cli, p: &Preview, options: &Options) -> Result<()> {
         0,
         Some(&serde_json::to_vec_pretty(&online)?),
     )?;
-    println!("Installing verified engine artifacts and shared-host configuration.");
+    super::view::phase("Installing verified engine artifacts and shared-host configuration.");
     let public = match public {
         Some(k) => k,
         None => generated_key()?,
@@ -859,7 +859,7 @@ fn provision_data(p: &Preview, roles: &str) -> Result<()> {
         ]);
         c
     };
-    println!("Preparing PostgreSQL, Cartograph schema and runtime roles.");
+    super::view::phase("Preparing PostgreSQL, Cartograph schema and runtime roles.");
     retry("PostgreSQL", 100, || quiet(psql().args(["-c", "SELECT 1"])))?;
     stdin_cmd(&mut psql(), roles.as_bytes())?;
     for action in ["plan", "apply", "status"] {
@@ -885,7 +885,7 @@ fn provision_data(p: &Preview, roles: &str) -> Result<()> {
             ])
             .stdout(Stdio::null()),
     )?;
-    println!("Preparing Kafka topics and service permissions.");
+    super::view::phase("Preparing Kafka topics and service permissions.");
     let topics = fs::read("/etc/sentra-up/topics")?;
     stdin_cmd(
         compose().args([

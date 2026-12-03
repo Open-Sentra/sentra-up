@@ -87,6 +87,7 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --release --locked
+      - run: python3 tests/console-tty.py target/release/sentra-up --history-only
       - run: python3 tests/update.py target/release/sentra-up
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:

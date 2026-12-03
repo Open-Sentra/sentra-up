@@ -3,6 +3,7 @@
 mod doctor;
 mod install;
 mod render;
+mod view;
 use crate::release_set::{self, ReleaseSet};
 use crate::{acquire, catalog, console, host, package, service, Cli};
 use anyhow::{ensure, Context, Result};
@@ -132,7 +133,12 @@ fn system_state(unit: &str, property: &str) -> String {
     output(crate::systemctl().args(["show", "--value", "-p", property, unit])).unwrap_or_default()
 }
 fn input(text: &str, default: &str) -> Result<String> {
-    let a = acquire::ask(&format!("{text} [{default}]:"))?.context("Configuration cancelled.")?;
+    let prompt = if default.is_empty() {
+        format!("{text}:")
+    } else {
+        format!("{text} [{default}]:")
+    };
+    let a = acquire::ask(&prompt)?.context("Configuration cancelled.")?;
     Ok(if a.is_empty() { default.to_owned() } else { a })
 }
 pub(crate) fn validate_web_env(content: &[u8]) -> Result<()> {
@@ -477,7 +483,12 @@ fn selection(cli: &Cli, o: &Options) -> Result<Preview> {
         {
             continue;
         }
-        if candidates.len() != 1 {
+        if candidates.is_empty() {
+            blockers.push(format!(
+                "{}: no prepared package in {}. In the console, run `build {} --version {}` or select a prepared package directory.",
+                e.id, out.join("releases").display(), e.id, crate::update::CURRENT
+            ));
+        } else if candidates.len() > 1 {
             blockers.push(format!(
                 "{}: {} matching native packages. Select one with --package PATH.",
                 e.id,
@@ -642,6 +653,9 @@ fn selection(cli: &Cli, o: &Options) -> Result<Preview> {
     })
 }
 fn show(p: &Preview) {
+    if let Some(term) = console::terminal::Terminal::interactive() {
+        return view::plan(term, p);
+    }
     println!(
         "Host address: {} | Capture: {} | Operator UID: {} | Tenant: {}",
         p.address.map(|a| a.to_string()).unwrap_or_default(),
@@ -839,15 +853,18 @@ pub fn run(cli: &Cli, opts: &Options) -> Result<()> {
                         path.display()
                     );
                 }
-                let path = input(
-                    &format!("Select the prepared {} package by number or path", e.id),
-                    "",
-                )?;
-                ensure!(
-                    !path.is_empty(),
-                    "Prepare a package for {} before starting",
-                    e.id
-                );
+                let prompt = if e.candidates.is_empty() {
+                    format!("Path to a prepared {} package (Enter to return)", e.id)
+                } else {
+                    format!("Select the prepared {} package by number or path", e.id)
+                };
+                let path = input(&prompt, "")?;
+                if path.is_empty() {
+                    if e.candidates.is_empty() {
+                        anyhow::bail!("No {} package selected. In the console, run `build {} --version {}`, then retry this command.", e.id, e.id, crate::update::CURRENT);
+                    }
+                    anyhow::bail!("No {} package selected. Retry and choose one of the listed package numbers or directories.", e.id);
+                }
                 let choice = match path.parse::<usize>() {
                     Ok(number) => e
                         .candidates

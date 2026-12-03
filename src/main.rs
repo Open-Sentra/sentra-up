@@ -351,7 +351,7 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!(
                 "sentra-up: {}",
-                console::terminal::diagnostic(&format!("{e:#}"))
+                console::terminal::error_detail(&format!("{e:#}"))
             );
             if e.is::<github::ReleaseUnavailable>() {
                 ExitCode::from(3)
@@ -438,7 +438,14 @@ fn execute(cli: &Cli) -> Result<()> {
             )?;
         }
         Cmd::Overview => print_json(&monitor::overview(&activity::Journal::open()?)?)?,
-        Cmd::Services => print_json(&monitor::services())?,
+        Cmd::Services => {
+            let report = monitor::services();
+            if let Some(text) = console::service_view::inventory(&report) {
+                print!("{text}");
+            } else {
+                print_json(&report)?;
+            }
+        }
         Cmd::Packages | Cmd::RemovePackage { .. } => {
             let out = match &cli.output_root {
                 Some(p) => std::path::absolute(p)?,
@@ -558,12 +565,28 @@ fn execute(cli: &Cli) -> Result<()> {
                         .args(["build", component, "--version", version]),
                 );
             }
+            let term = console::terminal::Terminal::interactive();
+            if let Some(term) = term {
+                console::section(term, "ENGINE BUILD");
+            }
             for e in engines {
+                let started = std::time::Instant::now();
                 let label = format!("Preparing {}", acquire::display_name(e));
                 let path = console::progress::build_work(&label, |output| {
                     package::build(&root, &out, e, version, false, output)
                 })?;
-                println!("{}", console::terminal::field(path.display()));
+                if let Some(term) = term {
+                    println!(
+                        "{}  {}  v{}  ({:.1}s)\n  Package  {}",
+                        term.color.paint(console::terminal::Role::Good, "BUILT"),
+                        acquire::display_name(e),
+                        console::terminal::field(version),
+                        started.elapsed().as_secs_f64(),
+                        console::terminal::field(path.display())
+                    );
+                } else {
+                    println!("{}", console::terminal::field(path.display()));
+                }
             }
         }
         Cmd::ExportV2 {

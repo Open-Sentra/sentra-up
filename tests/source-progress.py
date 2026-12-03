@@ -88,19 +88,25 @@ def read_to(fd, pattern=None):
     return bytes(data)
 
 
-def direct_build(cli, base, env):
-    # A shell command substitution captures the package path while progress stays on stderr.
+def direct_build(cli, base, env, capture_path):
     master, slave = pty.openpty()
     try:
         with subprocess.Popen([cli, "--source-root", Path(env["TAP_REPO"]).parent,
-                               "--output-root", base / "build-output", "build", "tap", "--version", "1.2.3"],
-                              stdin=slave, stdout=subprocess.PIPE, stderr=slave,
+                               "--output-root", base / ("captured" if capture_path else "interactive"),
+                               "build", "tap", "--version", "1.2.3"],
+                              stdin=slave, stdout=subprocess.PIPE if capture_path else slave, stderr=slave,
                               env=dict(env, OUTCOME="success")) as proc:
             os.close(slave)
             slave = None
             progress = read_to(master)
             path, _ = proc.communicate(timeout=5)
-            assert proc.returncode == 0 and Path(os.fsdecode(path.strip())).is_dir(), (path, progress)
+            assert proc.returncode == 0, progress
+            if capture_path:
+                assert Path(os.fsdecode(path.strip())).is_dir(), path
+            else:
+                assert b"ENGINE BUILD" in progress and b"BUILT  TAP  v1.2.3" in progress, progress
+                package = re.search(rb"Package  ([^\r\n]+)", progress)
+                assert package and Path(os.fsdecode(package[1])).is_dir(), progress
             assert re.search(rb"==> Preparing TAP +\[[ #]+\]", progress), progress
             assert b"fixture-cargo-stdout" not in progress and b"Compiling fixture-tap" not in progress
     finally:
@@ -196,7 +202,8 @@ if __name__ == "__main__":
         env["TAP_REPO"] = str(tap_fixture(sys.argv[1], base, env))
         mock_tools(base)
         env["PATH"] = str(base) + os.pathsep + env["PATH"]
-        direct_build(sys.argv[1], base, env)
+        for capture in (True, False):
+            direct_build(sys.argv[1], base, env, capture)
         for outcome in ("build-error", "decline", "install-error", "success"):
             run_case(sys.argv[1], base, env, outcome)
             print(f"source progress: {outcome} passed")

@@ -1,5 +1,6 @@
 """Exercise the interactive console through a Linux PTY."""
 import json
+import fcntl
 import os
 from pathlib import Path
 import re
@@ -7,14 +8,16 @@ import tempfile
 import pty
 import select
 import subprocess
+import sqlite3
+import struct
 import sys
 import termios
 import time
 
 
-def until(fd, marker, *, next_prompt=False):
+def until(fd, marker, *, next_prompt=False, timeout=6):
     output = bytearray()
-    deadline = time.monotonic() + 6
+    deadline = time.monotonic() + timeout
     while True:
         start = output.find(marker)
         if start >= 0 and (not next_prompt or b"sentraup > " in output[start + len(marker):]):
@@ -22,12 +25,19 @@ def until(fd, marker, *, next_prompt=False):
         remaining = max(0, deadline - time.monotonic())
         if not select.select([fd], [], [], remaining)[0]:
             raise AssertionError(f"waiting for {marker!r}, got {output[-250:]!r}")
-        output.extend(os.read(fd, 8192))
+        chunk = os.read(fd, 8192)
+        if not chunk:
+            raise AssertionError(f"console exited waiting for {marker!r}: {output[-250:]!r}")
+        output.extend(chunk)
+
+
+def winsize(fd, rows, cols):
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
 
 
 def session(cli, columns):
     master, slave = pty.openpty()
-    termios.tcsetwinsize(slave, (32, columns))
+    winsize(slave, 32, columns)
     env = dict(os.environ, TERM="xterm", SENTRAUP_NO_UPDATE_CHECK="1", NO_COLOR="1", SENTRAUP_BANNER="rotate", SENTRAUP_UNICODE="never")
     proc = subprocess.Popen([cli, "console"], stdin=slave, stdout=slave, stderr=slave,
                             start_new_session=True, env=env)
@@ -66,10 +76,6 @@ def session(cli, columns):
         os.close(master)
 
 
-for width in (82, 36):
-    session(sys.argv[1], width)
-
-
 def terminal_case(cli, width, options, action):
     with tempfile.TemporaryDirectory() as home:
         env = {k: v for k, v in os.environ.items()
@@ -79,7 +85,7 @@ def terminal_case(cli, width, options, action):
                    XDG_CACHE_HOME=home)
         env.update(options)
         master, slave = pty.openpty()
-        termios.tcsetwinsize(slave, (45, width))
+        winsize(slave, 45, width)
         settings = termios.tcgetattr(slave)
         proc = subprocess.Popen([cli, "--source-root", home, "console"], stdin=slave,
                                 stdout=slave, stderr=slave, env=env, start_new_session=True)
@@ -95,6 +101,66 @@ def terminal_case(cli, width, options, action):
             os.close(master)
             os.close(slave)
 
+
+def command_history(cli):
+    build = b"build web --version 0.6.13"
+    def record(fd, slave, opening):
+        os.write(fd, b"version\r")
+        until(fd, b"sentra-up ", next_prompt=True)
+        os.write(fd, build + b"\r")
+        error = until(fd, b"[FAIL]", next_prompt=True)
+        assert error.count(b"[FAIL]") == 1, error
+        for key, line in [(b"A", build), (b"A", b"version"), (b"B", build)]:
+            os.write(fd, b"\x1b[" + key)
+            until(fd, line)
+        os.write(fd, b"\x03")
+        until(fd, b"sentraup > ")
+        os.write(fd, b"verify '/absent package'\r")
+        until(fd, b"[FAIL]", next_prompt=True)
+        os.write(fd, b"\x1b[A")
+        until(fd, b"verify '/absent package'")
+        os.write(fd, b"\x03")
+        until(fd, b"sentraup > ")
+
+    def reopen(fd, slave, opening):
+        os.write(fd, b"\x1b[A")
+        until(fd, build)
+        os.write(fd, b"\x03")
+        until(fd, b"sentraup > ")
+        os.write(fd, b"clear\r")
+        until(fd, b"GitHub release", next_prompt=True)
+
+    with tempfile.TemporaryDirectory() as state:
+        options = {"NO_COLOR":"1", "XDG_STATE_HOME":state}
+        terminal_case(cli, 100, options, record)
+        with sqlite3.connect(Path(state) / "sentra-up/activity.sqlite3") as db:
+            rows = lambda: list(db.execute("SELECT line FROM console_history ORDER BY id"))
+            assert rows() == [("version",), (build.decode(),)], rows()
+            terminal_case(cli, 100, options, reopen)
+            assert rows() == [], rows()
+
+
+if sys.argv[2:] == ["--live-services"]:
+    def live_services(fd, slave, opening):
+        os.write(fd, b"status all\r")
+        report = until(fd, b"SERVICE STATUS", next_prompt=True, timeout=30)
+        assert all(word in report for word in (b"sentra-manager-api.service", b"active", b"SUBSTATE", b"cartograph")), report
+        assert b"ActiveState=" not in report, report
+        for action in (b"stop", b"start"):
+            os.write(fd, action + b" control-plane\r")
+            result = until(fd, b"SERVICE ACTION", next_prompt=True, timeout=30)
+            assert b"sentra-manager-api.service" in result and b"OK" in result, result
+        os.write(fd, b"configure plan\r")
+        plan = until(fd, b"CONFIGURATION PLAN", next_prompt=True, timeout=40)
+        assert all(word in plan for word in (b"ENGINE CHANGES", b"BLOCKERS", b"PORTS", b"PLANNED STEPS", b"build web --version")), plan
+    terminal_case(sys.argv[1], 100, {"NO_COLOR":"1"}, live_services)
+    sys.exit(0)
+
+command_history(sys.argv[1])
+if sys.argv[2:] == ["--history-only"]:
+    sys.exit(0)
+for width in (82, 36):
+    session(sys.argv[1], width)
 
 def matrix(width, options):
     def check(fd, slave, opening):
@@ -145,7 +211,7 @@ def keyboard(fd, slave, opening):
         if cancel != b"\r":
             os.write(fd,b"\x1b[B")
             until(fd,b"> [1] Download a GitHub release")
-        termios.tcsetwinsize(slave,(45,60))
+        winsize(slave, 45, 60)
         os.write(fd,cancel)
         until(fd,b"sentraup > ")
         os.write(fd,b"clear\r")

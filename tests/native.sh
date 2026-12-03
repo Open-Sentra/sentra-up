@@ -127,6 +127,7 @@ if [[ ${2:-} == --disposable-systemd ]]; then
   grep -F 'start sentra-manager-api.service OK' "$lab/live-console"
   grep -F 'ActiveState=active' "$lab/live-console"
   sudo /usr/local/bin/sentra-up status control-plane | grep -F 'ActiveState=active'
+  python3 "$(dirname "$0")/console-tty.py" /usr/local/bin/sentra-up --live-services
   sudo /usr/local/bin/sentra-up enable control-plane
   systemctl is-enabled sentra-manager-api.service
   env -u DISPLAY -u WAYLAND_DISPLAY python3 "$(dirname "$0")/web.py" /usr/local/bin/sentra-up "$lab" --live

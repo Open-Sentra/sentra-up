@@ -28,14 +28,30 @@ pub fn client(op: &str, component: &str) -> Result<()> {
     ));
     action(op)?;
     selection(component)?;
-    let mut s = UnixStream::connect(SOCKET)
-        .context("connect /run/sentra-up.sock (use sudo sentra-up setup to install the service)")?;
+    let mut s = UnixStream::connect(SOCKET).map_err(|e| {
+        let advice = match e.kind() {
+            std::io::ErrorKind::PermissionDenied => {
+                "Administrator access is required for this service command."
+            }
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
+                "Check systemctl status sentra-up.socket sentra-up.service on the Linux host."
+            }
+            _ => "Check the management socket and system journal.",
+        };
+        anyhow::Error::new(e).context(format!(
+            "Cannot {op} {component} through {SOCKET}. {advice}"
+        ))
+    })?;
     writeln!(s, "{op} {component}")?;
     s.shutdown(Shutdown::Write)?;
     let mut response = String::new();
     s.take(65536).read_to_string(&mut response)?;
     if let Some(body) = response.strip_prefix("OK\n") {
-        print!("{}", crate::console::terminal::document(body));
+        if let Some(text) = crate::console::service_view::reply(op, body) {
+            print!("{text}");
+        } else {
+            print!("{}", crate::console::terminal::document(body));
+        }
         Ok(())
     } else {
         bail!(
@@ -130,7 +146,10 @@ fn handle(request: &str) -> Result<String> {
                     "--property=Id,LoadState,ActiveState,SubState,UnitFileState",
                     unit,
                 ])?;
-                ensure!(ok, "{unit}: {state}");
+                ensure!(
+                    ok || state.lines().any(|line| line == "LoadState=not-found"),
+                    "Could not read {unit} from systemd: {state}"
+                );
                 result.push_str(&format!("{state}\n"));
             }
             if e.docker() && managed {
@@ -161,7 +180,12 @@ fn handle(request: &str) -> Result<String> {
             op
         };
         let (ok, details) = query(&[command, e.unit])?;
-        ensure!(ok, "{result}{op} {} failed: {details}", e.unit);
+        ensure!(
+            ok,
+            "{result}Could not {op} {}: {details}\nInspect the unit with journalctl -u {}.",
+            e.unit,
+            e.unit
+        );
         if op == "start" {
             for unit in service_units(e) {
                 ensure!(

@@ -252,8 +252,16 @@ impl Syntax {
         (start, result)
     }
     pub fn remember(&self, line: &str) -> bool {
-        // Keep public command vocabulary only. Free-form arguments, paths and
-        // pasted credentials never become searchable history.
+        // Persist only public command words. In particular, never save a shell
+        // comment, which the tokenizer may omit from its returned arguments.
+        if line.len() > 4096
+            || line.starts_with(' ')
+            || !line
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b" ._-+=".contains(&c))
+        {
+            return false;
+        }
         let Ok(words) = shell_words::split(line) else {
             return false;
         };
@@ -268,14 +276,35 @@ impl Syntax {
         {
             return false;
         }
-        tokens.all(|w| {
-            self.registry.names().any(|n| n.split(' ').any(|t| t == w))
-                || catalog::engine(w).is_ok()
-                || matches!(
+        while let Some(w) = tokens.next() {
+            if w == "--version" || w.starts_with("--version=") {
+                let value = w
+                    .strip_prefix("--version=")
+                    .or_else(|| tokens.next().map(String::as_str));
+                if !value.is_some_and(|v| catalog::valid_version(v).is_ok()) {
+                    return false;
+                }
+            } else if !self.registry.names().any(|n| n.split(' ').any(|t| t == w))
+                && catalog::engine(w).is_err()
+                && !matches!(
                     w.as_str(),
-                    "all" | "--from" | "release" | "source" | "--help" | "--url" | "--full"
+                    "all"
+                        | "--from"
+                        | "release"
+                        | "source"
+                        | "--help"
+                        | "--url"
+                        | "--full"
+                        | "--service"
+                        | "--dry-run"
+                        | "check"
+                        | "apply"
                 )
-        })
+            {
+                return false;
+            }
+        }
+        true
     }
 }
 impl Helper for Syntax {}
@@ -422,5 +451,9 @@ mod tests {
         assert!(!s.remember("run file -- secret"));
         assert!(!s.remember("get --token fake"));
         assert!(s.remember("get physics --from release"));
+        assert!(s.remember("build web --version 0.6.13"));
+        assert!(s.remember("prepare web --from source --version=1.2.3"));
+        assert!(!s.remember("status all # private note"));
+        assert!(!s.remember("build web --version invalid"));
     }
 }

@@ -6,14 +6,14 @@ use std::{
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Color {
+pub(crate) enum Color {
     Plain,
     Basic,
     Indexed,
     True,
 }
 #[derive(Clone, Copy)]
-pub(super) struct Terminal {
+pub(crate) struct Terminal {
     pub color: Color,
     pub controls: bool,
     pub links: bool,
@@ -32,6 +32,10 @@ fn output_columns(output: impl std::os::fd::AsFd) -> usize {
         .unwrap_or(80)
 }
 impl Terminal {
+    pub fn interactive() -> Option<Self> {
+        let term = Self::detect();
+        term.controls.then_some(term)
+    }
     pub fn detect() -> Self {
         Self::for_output(io::stdout())
     }
@@ -108,7 +112,7 @@ impl Terminal {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Role {
+pub(crate) enum Role {
     Brand,
     Accent,
     Secondary,
@@ -219,6 +223,14 @@ pub(super) fn clear_screen() -> io::Result<()> {
 pub(crate) fn diagnostic(text: &str) -> String {
     if io::stderr().is_terminal() || super::progress::in_console() {
         clean(text).into_owned()
+    } else {
+        text.to_owned()
+    }
+}
+
+pub(crate) fn error_detail(text: &str) -> String {
+    if io::stderr().is_terminal() || super::progress::in_console() {
+        safe_lines(text).replace('\n', "\n  ")
     } else {
         text.to_owned()
     }

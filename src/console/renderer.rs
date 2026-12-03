@@ -56,7 +56,7 @@ pub fn links(t: Terminal, full: bool) {
         }
     }
 }
-fn section(t: Terminal, title: &str) {
+pub(crate) fn section(t: Terminal, title: &str) {
     let mut line = clip(title, t.width);
     if t.width >= 40 {
         let n = t.width.saturating_sub(line.width() + 2).min(96);
@@ -109,7 +109,7 @@ pub fn opening(t: Terminal, root: &Path, available: Option<&crate::update::Relea
             "{}",
             t.color.paint(
                 Role::Secondary,
-                "Tab: complete    Ctrl+R: history    help: commands    exit: quit"
+                "Up/Down: history    Ctrl+R: search    Tab: complete    help: commands"
             )
         );
     }
