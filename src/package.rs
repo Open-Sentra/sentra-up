@@ -159,6 +159,13 @@ pub fn supplemental(e: &Engine) -> &'static [&'static str] {
 }
 pub fn inventory_paths(e: &Engine, files: &BTreeSet<String>) -> Vec<String> {
     let mut expected = paths(e);
+    // Web packages built before scheduled recovery shipped without the entire operations cohort.
+    if e.docker() {
+        let prefix = format!("{}/{}", e.project, catalog::WEB_OPS_PREFIX);
+        if !files.iter().any(|path| path.starts_with(&prefix)) {
+            expected.retain(|path| !path.starts_with(&prefix));
+        }
+    }
     expected.extend(
         supplemental(e)
             .iter()

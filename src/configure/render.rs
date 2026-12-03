@@ -284,7 +284,17 @@ pub(super) fn settings(
             scope["tenant_id"] = s.tenant.clone().into();
         }
     }
-    out.insert("/etc/sentra/cartograph.toml".into(), toml(&c)?);
+    let mut runtime_cartograph = c.clone();
+    if pkgs.get("web").is_some_and(|pkg| {
+        pkg.join("sentra-web/backend/deploy/ops/ops-probe")
+            .is_file()
+    }) {
+        runtime_cartograph["context"]["infrastructure_projection_enabled"] = true.into();
+    }
+    out.insert(
+        "/etc/sentra/cartograph.toml".into(),
+        toml(&runtime_cartograph)?,
+    );
     c["database"]["url_file"] = "/etc/sentra-up/migration/database-url".into();
     // Migrations need database-owner access only.
     c["kafka"]["security_protocol"] = "plaintext".into();

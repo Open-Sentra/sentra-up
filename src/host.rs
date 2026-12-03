@@ -337,6 +337,11 @@ pub(crate) fn engine_entries(pkg: &Path, v: &package::Verified) -> Vec<Entry> {
     let e = v.engine;
     let mut entries = vec![Entry::file(pkg.join(&v.binary_path), e.executable, 0o755)];
     for a in e.assets {
+        if a.src.starts_with(crate::catalog::WEB_OPS_PREFIX)
+            && !v.files.contains(&format!("{}/{}", e.project, a.src))
+        {
+            continue;
+        }
         entries.push(Entry::file(pkg.join(e.project).join(a.src), a.dest, a.mode));
     }
     let sys = sysusers_path(e);

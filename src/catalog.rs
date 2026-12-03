@@ -156,7 +156,37 @@ const TAP_ASSETS: &[Asset] = &[
     ),
 ];
 
+pub const WEB_OPS_PREFIX: &str = "backend/deploy/ops/";
 const WEB_ASSETS: &[Asset] = &[
+    asset!(
+        "backend/deploy/ops/ops-probe",
+        "/usr/share/sentra-web/bin/ops-probe",
+        0o755
+    ),
+    asset!(
+        "backend/deploy/ops/sentra-web-probe.service",
+        "/etc/systemd/system/sentra-web-probe.service"
+    ),
+    asset!(
+        "backend/deploy/ops/sentra-web-probe.timer",
+        "/etc/systemd/system/sentra-web-probe.timer"
+    ),
+    asset!(
+        "backend/deploy/ops/sentra-web-rehearse.service",
+        "/etc/systemd/system/sentra-web-rehearse.service"
+    ),
+    asset!(
+        "backend/deploy/ops/sentra-web-rehearse.timer",
+        "/etc/systemd/system/sentra-web-rehearse.timer"
+    ),
+    asset!(
+        "backend/deploy/ops/sentra-web-snapshot.service",
+        "/etc/systemd/system/sentra-web-snapshot.service"
+    ),
+    asset!(
+        "backend/deploy/ops/sentra-web-snapshot.timer",
+        "/etc/systemd/system/sentra-web-snapshot.timer"
+    ),
     asset!(
         "backend/deploy/adopt-state",
         "/usr/share/sentra-web/bin/adopt-state",

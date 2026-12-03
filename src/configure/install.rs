@@ -593,7 +593,7 @@ pub(super) fn apply(cli: &Cli, p: &Preview, options: &Options) -> Result<()> {
     if read_settings()?.is_none() {
         check_new_stack()?;
     }
-    let mut previous_manager = None;
+    let mut previous_configs = BTreeMap::new();
     for (path, data) in &configs {
         if Path::new(path).try_exists()? {
             let existing = fs::read(path)?;
@@ -601,7 +601,22 @@ pub(super) fn apply(cli: &Cli, p: &Preview, options: &Options) -> Result<()> {
                 && existing != data.as_bytes()
                 && render::previous_manager_profile(&existing, data)?
             {
-                previous_manager = Some(existing);
+                previous_configs.insert(path.clone(), existing);
+                continue;
+            }
+            if path == "/etc/sentra/cartograph.toml"
+                && data
+                    .lines()
+                    .any(|line| line == "infrastructure_projection_enabled = true")
+                && existing
+                    == data
+                        .replace(
+                            "infrastructure_projection_enabled = true",
+                            "infrastructure_projection_enabled = false",
+                        )
+                        .as_bytes()
+            {
+                previous_configs.insert(path.clone(), existing);
                 continue;
             }
             ensure!(
@@ -651,9 +666,7 @@ pub(super) fn apply(cli: &Cli, p: &Preview, options: &Options) -> Result<()> {
             };
             (0o640, id(group, "-g")?)
         };
-        let previous = (name == render::LOCAL_MANAGER)
-            .then_some(previous_manager.as_deref())
-            .flatten();
+        let previous = previous_configs.get(&name).map(Vec::as_slice);
         put_reviewed(&name, data.as_bytes(), mode, gid, previous)?;
     }
     put(
