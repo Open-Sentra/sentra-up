@@ -1,4 +1,4 @@
-"""Exercise the interactive console through a Linux PTY."""
+"""Exercise the interactive console through a Unix PTY."""
 import json
 import fcntl
 import os
@@ -100,7 +100,15 @@ def terminal_case(cli, width, options, action):
                 if select.select([master], [], [], 0.1)[0]:
                     tail.extend(os.read(master, 8192))
             assert proc.poll() == 0, ("console did not exit", tail[-500:])
-            assert termios.tcgetattr(slave) == settings
+            restored = termios.tcgetattr(slave)
+            if sys.platform == "darwin":
+                # XNU sets PENDIN when returning to canonical input. A new
+                # input line lets the kernel process it before we compare.
+                os.write(master, b"tty-restored\n")
+                assert select.select([slave], [], [], 2)[0], restored
+                assert os.read(slave, 64) == b"tty-restored\n", restored
+                restored = termios.tcgetattr(slave)
+            assert restored == settings, (settings, restored)
         finally:
             proc.kill()
             proc.wait()
