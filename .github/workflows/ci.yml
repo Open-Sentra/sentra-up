@@ -95,8 +95,11 @@ jobs:
       - name: Stage tested macOS controller
         run: |
           mkdir -p dist
+          test "$(lipo -archs target/release/sentra-up)" = "${{ matrix.machine }}"
+          staged=$(mktemp -d)
+          target/release/sentra-up setup --root "$staged"
           vsix=$(target/release/sentra-up vscode info | jq -r .vsix)
-          cp "$vsix" "dist/extension-macos-${{ matrix.arch }}.vsix"
+          cp "$staged$vsix" "dist/extension-macos-${{ matrix.arch }}.vsix"
           cp target/release/sentra-up "dist/sentra-up-macos-${{ matrix.arch }}"
           target/release/sentra-up --version > "dist/version-macos-${{ matrix.arch }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

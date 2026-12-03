@@ -411,6 +411,12 @@ pub(crate) fn prepare_engine(
         "v1 packages support --prefix and run; rebuild for native service units"
     );
     let e = v.engine;
+    if live(root) {
+        ensure!(
+            package::architecture(&pkg.join(&v.binary_path))? == env::consts::ARCH,
+            "Engine package architecture does not match this host"
+        );
+    }
     let mut entries = engine_entries(pkg, v);
     let receipt_path = receipt(e);
     let existing = destination(root, &receipt_path)?;

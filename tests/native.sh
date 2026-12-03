@@ -60,7 +60,7 @@ UNIT
 done
 cmd=("$cli" --source-root "$lab/sources" --output-root "$lab/output")
 "${cmd[@]}" inspect all > /dev/null
-# Only interactive source acquisition hides build details. Direct build still
+# Redirected direct build keeps diagnostics on stderr and
 # lists package paths on stdout; an uncached IDE prepare still returns JSON.
 CARGO_NET_OFFLINE=true "${cmd[@]}" build all --version 0.1.0 > "$lab/packages" 2> "$lab/build.stderr" || {
   cat "$lab/build.stderr" >&2; exit 1

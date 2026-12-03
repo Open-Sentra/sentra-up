@@ -147,7 +147,7 @@ async fn state(State(app): State<Shared>) -> Result<Json<Value>, Failure> {
         let paths:Vec<_>=inventory.iter().map(|r|&r["path"]).collect();
         Ok(Json(json!({
             "engines":engines, "packages":paths, "inventory":inventory, "inventory_error":inventory_error,
-            "guides":monitor::GUIDES, "source":app.paths.source, "output":app.paths.output,
+            "platform":std::env::consts::OS, "guides":monitor::GUIDES, "source":app.paths.source, "output":app.paths.output,
             "version":env!("SENTRAUP_VERSION"), "user":app.login.name, "uid":unsafe{libc::getuid()}
         })))
     }).await

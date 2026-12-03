@@ -306,6 +306,10 @@ pub fn build(
     let binary = pkg.join(binary_path(e));
     fs::create_dir_all(binary.parent().unwrap())?;
     fs::copy(target.join("release").join(e.binary), &binary)?;
+    ensure!(
+        architecture(&binary)? == std::env::consts::ARCH,
+        "Native engine build produced a different architecture"
+    );
     let artifacts: BTreeMap<_, _> = package_paths
         .into_iter()
         .map(|p| Ok((p.clone(), hash(&pkg.join(p))?)))

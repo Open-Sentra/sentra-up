@@ -257,7 +257,7 @@ function fields() {
   if (op === "get")
     field("source", "Package source", {
       value: "release",
-      choices: [
+      choices: model.platform === "macos" ? [["release", "GitHub Releases"]] : [
         ["release", "GitHub Releases"],
         ["source", "Source repository"],
       ],
@@ -435,6 +435,9 @@ async function enter() {
   );
   const groups = new Map();
   for (const guide of model.guides) {
+    if (model.platform === "macos" && ["build", "start", "stop", "status", "enable", "disable", "run",
+      "configure", "configure-plan", "configure-set", "doctor", "offline-create", "offline-install",
+      "release-set", "logs"].includes(guide.id)) continue;
     if (!groups.has(guide.group)) {
       const group = el("optgroup");
       group.label = guide.group;

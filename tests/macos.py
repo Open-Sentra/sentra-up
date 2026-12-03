@@ -1,6 +1,8 @@
 """Exercise the native Darwin controller with a matching Linux engine from CI."""
+import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -37,6 +39,18 @@ def exercise(cli, archive, root):
     package, = releases.iterdir()
     assert json.loads(run("verify", package))["artifact_verified"]
     run("pack", package, "--output", root / "packed")
+    # Even a matching inventory must not advertise a Mach-O as a Linux engine.
+    foreign = root / "foreign" / package.name
+    shutil.copytree(package, foreign)
+    record = foreign / "build-record.json"
+    metadata = json.loads(record.read_text())
+    binary, = (key for key in metadata["artifacts"] if "/target/release/" in key)
+    shutil.copyfile(cli, foreign / binary)
+    metadata["artifacts"][binary] = hashlib.sha256(cli.read_bytes()).hexdigest()
+    record.write_text(json.dumps(metadata))
+    check = subprocess.run([cli, "verify", foreign], text=True, capture_output=True, timeout=15)
+    assert check.returncode and "ELF64" in check.stderr, check
+
     remove = ["--output-root", output, "remove-package", package.name]
     assert "Would remove" in run(*remove, "--dry-run") and package.exists()
     run(*remove, "--yes")
@@ -59,7 +73,10 @@ def exercise(cli, archive, root):
     panel = Panel(str(cli), root, output)
     try:
         panel.login()
-        assert panel.call("state")["user"] == "operator"
+        state = panel.call("state")
+        assert state["user"] == "operator" and state["platform"] == "macos"
+        metrics = json.loads(run("overview"))["metrics"]
+        assert metrics["host"] and metrics["cpus"] > 0 and metrics["memory"]["total"] > 0
         panel.start("plan", engine="tap")
         assert json.loads(panel.wait()["log"])[0]["id"] == "tap"
         panel.call("close", {}, 204)
