@@ -4,11 +4,14 @@ use rustix::fs::{renameat_with, RenameFlags};
 use std::{
     fs::{self, File},
     io,
-    os::{fd::AsRawFd, unix::fs::MetadataExt},
-    path::{Path, PathBuf},
+    os::unix::fs::MetadataExt,
+    path::Path,
 };
 
 pub(crate) fn installed(engine: &Engine) -> Result<Option<String>> {
+    if cfg!(target_os = "macos") {
+        return Ok(None);
+    }
     let receipt = host::destination(Path::new("/"), &host::receipt(engine))?;
     match fs::read(receipt) {
         Ok(bytes) => Ok(Some(
@@ -66,7 +69,7 @@ pub(super) fn run(out: &Path, requested: Option<&str>, yes: bool, dry_run: bool)
     };
 
     let parent = package::open_directory(&releases)?;
-    let root = fd_path(&parent);
+    let root = package::directory_path(&parent)?;
     let display_root = console::terminal::field(releases.display());
     let mut packages = Vec::with_capacity(selected.len());
     let mut allocated = 0u64;
@@ -141,10 +144,6 @@ pub(super) fn run(out: &Path, requested: Option<&str>, yes: bool, dry_run: bool)
     Ok(())
 }
 
-fn fd_path(dir: &File) -> PathBuf {
-    PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()))
-}
-
 fn remove_verified(
     releases: &Path,
     parent: &File,
@@ -152,18 +151,19 @@ fn remove_verified(
 ) -> Result<()> {
     // Stage the reviewed set before unlinking anything. A concurrent build can publish
     // a new release without adding it to this operation.
-    let scratch = tempfile::Builder::new()
-        .prefix(".remove-")
-        .tempdir_in(fd_path(parent))?;
-    let staging = package::open_directory(scratch.path())?;
-    let retained = releases.join(
-        scratch
-            .path()
-            .file_name()
-            .context("Missing staging directory name")?,
-    );
-    let scratch = scratch.keep();
-    let staged = fd_path(&staging);
+    let scratch = format!(".remove-{:016x}", fastrand::u64(..));
+    rustix::fs::mkdirat(parent, scratch.as_str(), rustix::fs::Mode::RWXU)?;
+    let staging = File::from(rustix::fs::openat(
+        parent,
+        scratch.as_str(),
+        rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::DIRECTORY
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )?);
+    let retained = releases.join(&scratch);
+    let staged = package::directory_path(&staging)?;
     let mut moved = 0;
     let review = (|| -> Result<()> {
         for (v, lock) in packages {
@@ -195,17 +195,18 @@ fn remove_verified(
             retained.display(),
             conflicts.join(", ")
         );
-        fs::remove_dir(scratch)?;
+        rustix::fs::unlinkat(parent, scratch.as_str(), rustix::fs::AtFlags::REMOVEDIR)?;
         return Err(e);
     }
+    let cleanup = cap_std::fs::Dir::from_std_file(staging);
     for (v, _) in packages {
-        fs::remove_dir_all(staged.join(&v.id)).with_context(|| {
+        cleanup.remove_dir_all(&v.id).with_context(|| {
             format!(
                 "Could not finish removal. Remaining workspace packages are in {}",
                 retained.display()
             )
         })?;
     }
-    fs::remove_dir(scratch)?;
+    rustix::fs::unlinkat(parent, scratch.as_str(), rustix::fs::AtFlags::REMOVEDIR)?;
     Ok(())
 }

@@ -6,7 +6,7 @@
   </picture>
 </h1>
 
-<!--Sentra Up installs and operates Sentra engines on Linux. Download a prebuilt engine from GitHub Releases or build one from source. The command line, interactive console and local web panel all support the same installation workflow.-->
+Use Sentra Up on Linux or macOS to inspect engines and prepare packages. Linux hosts can also build engines from source and run them as systemd services.
 
 [Installation](#install-sentra-up) · [Console](#interactive-console) · [Choosing a package](#choose-an-engine-package) · [VS Code](#vs-code) · [Zed](#zed) · [Web panel](#web-panel) · [Manager walkthrough](#install-manager) · [Engine management](#manage-all-four-engines) · [Troubleshooting](#troubleshooting)
 
@@ -23,7 +23,7 @@ cargo build --locked --release
 sudo ./target/release/sentra-up setup
 ```
 
-`setup` detects the operating system. On both Linux and macOS it installs `/usr/local/bin/sentra-up`, the `sentraup` alias, and the bundled VS Code extension. On **macOS**, run `sentra-up --version` or `sentra-up plan tap` to check the CLI. No background service is installed. Engine services require a Linux host with systemd (for example, a Linux VM). To update the macOS CLI, rebuild from source and run `sudo ./target/release/sentra-up setup --upgrade`.
+`setup` detects the operating system. On both Linux and macOS it installs `/usr/local/bin/sentra-up`, the `sentraup` alias, and the bundled VS Code extension. On **macOS**, run `sentra-up --version` or `sentra-up plan tap` to check the CLI. No background service is installed. Engine services require a Linux host with systemd (for example, a Linux VM). On macOS, the CLI and local web panel support package downloads, verification, packing and removal. Use a Linux host or VM to compile an engine or run its services. The VSIX is staged for use in a Linux workspace, including Remote SSH.
 
 On **Linux**, setup also enables the management socket and service. Check them with:
 
@@ -42,7 +42,7 @@ The first command should print `active`. The second lists Manager’s file paths
 
 ## Controller releases and updates
 
-Each successful build of the official `main` branch publishes a GitHub Release with release notes, the tested Linux x86-64 and ARM64 executables, the matching VSIX, and `SHA256SUMS`. Choose the binary matching `uname -m`. Local Cargo builds and pull requests do not publish releases. [Sentra Up releases](https://github.com/Open-Sentra/sentra-up/releases)
+Successful main-branch CI publishes native Linux and macOS executables for x86-64 and ARM64, the editor extensions, release notes and `SHA256SUMS`. Local Cargo builds and pull requests do not publish releases. [Sentra Up releases](https://github.com/Open-Sentra/sentra-up/releases)
 
 To install a published build without compiling it, run these commands in a new directory on a compatible Linux host. The binaries are built on Ubuntu 24.04.
 
@@ -53,6 +53,22 @@ sha256sum --ignore-missing --check SHA256SUMS &&
   chmod +x "$asset" &&
   sudo "./$asset" setup
 ```
+
+On macOS, run these commands in a new directory. The asset name uses `aarch64` for Apple Silicon. For an existing installation, append `--upgrade` to the setup command.
+
+```bash
+case "$(uname -m)" in
+  arm64)  asset=sentra-up-macos-aarch64 ;;
+  x86_64) asset=sentra-up-macos-x86_64 ;;
+esac
+gh release download --repo Open-Sentra/sentra-up --pattern "$asset" --pattern SHA256SUMS &&
+  awk -v file="$asset" '$2 == file {print; found=1} END {exit !found}' SHA256SUMS > selected.sha256 &&
+  shasum -a 256 -c selected.sha256 &&
+  chmod +x "$asset" &&
+  sudo "./$asset" setup
+```
+
+If a package manager owns a system installation directory, the verified executable can also run directly from a user-owned directory. Keep existing directory permissions.
 
 On Linux, opening an interactive console checks for a newer stable release. The version line shows both versions, for example `v0.6.0 · Update available: v0.6.1`. Enter `y` to install and reopen the console, or press Enter to keep the current version. `clear` keeps the version notice and does not repeat the question. Redirected console sessions skip this startup check. Without a network connection the console remains usable. Set `SENTRAUP_NO_UPDATE_CHECK=1` to skip automatic checks.
 
@@ -115,7 +131,7 @@ The **Workspace** table shows the engine repositories under the source directory
 - **Find a command.** `help` groups commands by function. `help get` shows the actual options. Press Tab to complete a command, engine, option or local path. For example, Tab completes `get phy` to `get physics` and `get physics --from re` to `get physics --from release`. Press Enter to execute.
 - **Recall history.** Use the arrow keys to recall commands or Ctrl+R to search. History is held in session memory. Commands with free-form arguments or file paths are excluded. `clear` clears the screen and history and returns to the welcome screen.
 - **Choose a source.** Enter `menu` or `get tap` without a source. Navigate with the arrow keys and press Enter to select. **Return to console** is initially selected. Esc and Ctrl+C cancel. Plain terminals use a numbered prompt. Building and installing each require a separate confirmation.
-- **Read progress.** `[RUN ]` marks the start of a stage, `[ OK ]` its success and `[FAIL]` a failure. `[WAIT]` means confirmation is pending and `[SKIP]` marks a skipped step. Downloads count bytes written. SHA-256 verification runs separately. When you choose source, `==> Preparing TAP` (for example) shows a moving bar rather than scrolling Git and Cargo output. The bar does not estimate a percentage. `Installing` appears only after approval; prompts, including administrator authorization, keep the terminal. If a tool fails, the error points to a private diagnostic log. In the web panel, expand **Operation log** for details. The standalone `build` and `prepare` commands still stream tool output.
+- **Read progress.** `[RUN ]` marks the start of a stage, `[ OK ]` its success and `[FAIL]` a failure. `[WAIT]` means confirmation is pending and `[SKIP]` marks a skipped step. Downloads count bytes written. SHA-256 verification runs separately. When you choose source, `==> Preparing TAP` (for example) shows a moving bar rather than scrolling Git and Cargo output. The bar does not estimate a percentage. `Installing` appears only after approval; prompts, including administrator authorization, keep the terminal. If a tool fails, the error points to a private diagnostic log. In the web panel, expand **Operation log** for details. Interactive `build` and source `prepare` use the same progress indicator. Scripts and IDE calls with redirected output retain their package path or JSON on stdout and diagnostics on stderr. The web panel keeps compiler output in **Operation log** and respects the system’s reduced-motion preference.
 - **Open project links.** GitHub, Documentation, Releases and License are clickable in supported terminals. `links` prints copyable URLs. `github --url` prints the organization address.
 
 <details>

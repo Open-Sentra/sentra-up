@@ -325,6 +325,8 @@ function renderJob() {
   if (phase && job.status === "failed")
     label = job.log ? "Source operation failed. See the operation log." : "Source operation failed.";
   else if (job.status === "cancelled") label = "";
+  if (phase && job.operation === "build" && job.status === "done") label = "Build complete";
+  $("source-phase").dataset.state = q ? "waiting" : job.status;
   $("source-phase").hidden = !label;
   if ($("source-label").textContent !== label) $("source-label").textContent = label;
   $("source-bar").hidden = !(phase?.active && busy && !q);

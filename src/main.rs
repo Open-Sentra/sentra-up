@@ -190,7 +190,7 @@ enum Cmd {
     Inspect {
         component: String,
     },
-    /// Build as the calling user. --service runs the same build as a systemd user service
+    /// Build a Linux engine as the calling user. --service uses a systemd user service
     Build {
         component: String,
         #[arg(long)]
@@ -284,7 +284,17 @@ impl Cmd {
                 root, prefix: None, ..
             }
             | Self::InstallPolicy { root, .. } => root.canonicalize().is_ok_and(|p| live(&p)),
-            Self::Start { .. }
+            Self::Build { .. }
+            | Self::Prepare {
+                from: acquire::Source::Source,
+                ..
+            }
+            | Self::Get {
+                from: Some(acquire::Source::Source),
+                ..
+            } => return acquire::require_build_host(),
+            Self::Run { .. }
+            | Self::Start { .. }
             | Self::Stop { .. }
             | Self::Enable { .. }
             | Self::Disable { .. }
@@ -294,8 +304,7 @@ impl Cmd {
             | Self::Configure(_)
             | Self::Logs { .. }
             | Self::Doctor { .. }
-            | Self::Offline { .. }
-            | Self::Build { service: true, .. } => true,
+            | Self::Offline { .. } => true,
             _ => false,
         };
         ensure!(!needs_linux, "This operation requires a Linux engine host with systemd. On {}, use the controller CLI locally and run service operations on Linux.", env::consts::OS);
@@ -547,20 +556,11 @@ fn execute(cli: &Cli) -> Result<()> {
                 );
             }
             for e in engines {
-                println!(
-                    "{}",
-                    console::terminal::field(
-                        package::build(
-                            &root,
-                            &out,
-                            e,
-                            version,
-                            false,
-                            console::terminal::BuildOutput::Stream
-                        )?
-                        .display()
-                    )
-                );
+                let label = format!("Preparing {}", acquire::display_name(e));
+                let path = console::progress::build_work(&label, |output| {
+                    package::build(&root, &out, e, version, false, output)
+                })?;
+                println!("{}", console::terminal::field(path.display()));
             }
         }
         Cmd::ExportV2 {

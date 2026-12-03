@@ -57,6 +57,14 @@ test("source progress, prompts and logs survive job polling and transitions", (t
   assert.equal($("source-bar").hidden, true);
   assert.equal($("source-phase").hidden, true);
 
+  render({ id: 5, operation: "build", status: "running", source_progress: { label: "Preparing TAP", active: true } });
+  assert.equal($("source-bar").getAttribute("role"), "progressbar");
+  assert.equal($("source-bar").hidden, false);
+  render({ status: "done" });
+  assert.equal($("source-phase").dataset.state, "done");
+  assert.equal($("source-label").textContent, "Build complete");
+  assert.equal($("source-bar").hidden, true);
+
   // A release get is not a compact job. JSON result jobs still use their own renderer.
   render({ id: 3, operation: "get", status: "running", source_progress: undefined });
   assert.equal($("source-log").hidden, true);

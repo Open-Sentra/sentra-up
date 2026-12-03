@@ -66,6 +66,10 @@ CARGO_NET_OFFLINE=true "${cmd[@]}" build all --version 0.1.0 > "$lab/packages" 2
   cat "$lab/build.stderr" >&2; exit 1
 }
 test "$(wc -l < "$lab/packages")" -eq 4
+if [[ -n ${SENTRAUP_FIXTURE_ARCHIVE:-} ]]; then
+  fixture=$(awk '/\/tap-[a-f0-9]+$/ {print; exit}' "$lab/packages")
+  tar -czf "$SENTRAUP_FIXTURE_ARCHIVE" -C "$(dirname "$fixture")" "$(basename "$fixture")"
+fi
 grep -Fq 'building tap at ' "$lab/build.stderr"
 CARGO_NET_OFFLINE=true SENTRAUP_CLIENT=vscode "$cli" --source-root "$lab/sources" --output-root "$lab/prepare-output" \
   prepare physics --from source --version 0.1.0 </dev/null 2> "$lab/prepare.stderr" |

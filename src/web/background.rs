@@ -8,7 +8,7 @@ use std::{
     io::{self, Read, Write},
     net::{Ipv4Addr, Shutdown, TcpListener},
     os::{
-        fd::{AsFd, AsRawFd, OwnedFd},
+        fd::{AsFd, OwnedFd},
         unix::{fs::FileTypeExt, net::UnixStream, process::CommandExt},
     },
     path::PathBuf,
@@ -31,14 +31,46 @@ fn directory() -> Result<File> {
     Ok(File::open(activity::state_directory()?)?)
 }
 
-// Linux limits Unix socket path lengths. Refer to the opened private directory
-// directly so even a deeply nested XDG_STATE_HOME can host the socket.
-fn socket_path(dir: &File) -> PathBuf {
-    format!("/proc/self/fd/{}/web.sock", dir.as_raw_fd()).into()
+// Keep the socket name short even when the user state directory is deeply nested.
+#[cfg(not(target_os = "macos"))]
+fn socket_path(dir: &File) -> Result<PathBuf> {
+    Ok(crate::package::directory_path(dir)?.join("web.sock"))
+}
+
+#[cfg(target_os = "macos")]
+fn socket_path(dir: &File) -> Result<PathBuf> {
+    use std::{
+        ffi::CStr,
+        os::unix::{ffi::OsStrExt, fs::MetadataExt},
+        path::Path,
+    };
+    let mut bytes = [0i8; libc::PATH_MAX as usize];
+    // confstr returns the required size including the terminating NUL.
+    let len = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_TEMP_DIR,
+            bytes.as_mut_ptr(),
+            bytes.len(),
+        )
+    };
+    ensure!(
+        len > 1 && len <= bytes.len(),
+        "Darwin user temporary directory unavailable"
+    );
+    let path = Path::new(std::ffi::OsStr::from_bytes(
+        unsafe { CStr::from_ptr(bytes.as_ptr()) }.to_bytes(),
+    ));
+    let meta = fs::symlink_metadata(path)?;
+    ensure!(
+        meta.is_dir() && meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o077 == 0,
+        "Expected a private macOS temporary directory"
+    );
+    let state = dir.metadata()?;
+    Ok(path.join(format!("su-{:x}-{:x}.sock", state.dev(), state.ino())))
 }
 
 fn request(dir: &File, command: u8) -> Result<Option<u16>> {
-    let mut stream = match UnixStream::connect(socket_path(dir)) {
+    let mut stream = match UnixStream::connect(socket_path(dir)?) {
         Ok(stream) => stream,
         Err(e)
             if matches!(
@@ -134,13 +166,14 @@ pub(super) fn launch(cli: &Cli, listener: TcpListener, login: &Login) -> Result<
 }
 
 struct Control {
-    directory: File,
+    _directory: File,
+    path: PathBuf,
     listener: UnixListener,
 }
 impl Drop for Control {
     fn drop(&mut self) {
         // The exclusive directory lock still belongs to this worker during unlink.
-        let _ = fs::remove_file(socket_path(&self.directory));
+        let _ = fs::remove_file(&self.path);
     }
 }
 
@@ -221,7 +254,7 @@ fn start_worker(cli: &Cli, listener: TcpListener, bootstrap: &mut UnixStream) ->
     if let Some(existing) = claim(&dir)? {
         return reply(bootstrap, Ok(PanelAddress::Existing(existing)));
     }
-    let path = socket_path(&dir);
+    let path = socket_path(&dir)?;
     match fs::symlink_metadata(&path) {
         Ok(meta) if meta.file_type().is_socket() => fs::remove_file(&path)?,
         Ok(_) => bail!("Another file occupies the web management socket path."),
@@ -250,8 +283,9 @@ fn start_worker(cli: &Cli, listener: TcpListener, bootstrap: &mut UnixStream) ->
         .block_on(async {
             let http = tokio::net::TcpListener::from_std(listener)?;
             let control = Control {
-                listener: UnixListener::bind(path)?,
-                directory: dir,
+                listener: UnixListener::bind(&path)?,
+                path,
+                _directory: dir,
             };
             reply(bootstrap, Ok(PanelAddress::Started(port)))?;
             let server = serve(http, app.clone(), stopped);

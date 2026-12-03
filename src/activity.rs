@@ -62,6 +62,7 @@ pub struct Summary {
     pub inputs: Value,
 }
 
+#[cfg(not(target_os = "macos"))]
 fn process_key(pid: u32) -> Option<String> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let start = stat.rsplit_once(") ")?.1.split_whitespace().nth(19)?;
@@ -71,6 +72,47 @@ fn process_key(pid: u32) -> Option<String> {
             .ok()?
             .trim()
     ))
+}
+#[cfg(target_os = "macos")]
+fn process_key(pid: u32) -> Option<String> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    // libproc initializes the structure only on a full-length return.
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid.try_into().ok()?,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if n != size {
+        return None;
+    }
+    let info = unsafe { info.assume_init() };
+    Some(format!(
+        "{}:{}",
+        info.pbi_start_tvsec, info.pbi_start_tvusec
+    ))
+}
+
+fn owner_gone(pid: u32, recorded: Option<&str>) -> bool {
+    let Ok(native_pid) = i32::try_from(pid) else {
+        return true;
+    };
+    if native_pid <= 0 {
+        return true;
+    }
+    if let (Some(recorded), Some(current)) = (recorded, process_key(pid)) {
+        return recorded != current;
+    }
+    // Old journals may lack a start time. Only reap those rows if the PID
+    // is gone. A running process can also be inaccessible to the caller.
+    unsafe {
+        libc::kill(native_pid, 0) == -1
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    }
 }
 fn state_root(uid: libc::uid_t, var: impl Fn(&'static str) -> Option<OsString>) -> Result<PathBuf> {
     // Privileged invocations must never follow an operator-controlled state path.
@@ -131,21 +173,19 @@ impl Journal {
         let stale = {
             let mut stmt = db.prepare(
                 "SELECT id,pid,process_key FROM operations
-                 WHERE status='running' AND process_key IS NOT NULL",
+                 WHERE status='running'",
             )?;
             let rows = stmt.query_map([], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, u32>(1)?,
-                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(2)?,
                 ))
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
         for (id, pid, key) in stale {
-            if process_key(pid).as_deref() != Some(&key)
-                && !matches!(fs::metadata(format!("/proc/{pid}/stat")),Err(e) if e.kind()==std::io::ErrorKind::PermissionDenied)
-            {
+            if owner_gone(pid, key.as_deref()) {
                 // Re-check inside the transaction before recording an interrupted owner.
                 let tx = db.transaction()?;
                 let updated=tx.execute(

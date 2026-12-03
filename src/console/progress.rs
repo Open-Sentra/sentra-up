@@ -79,23 +79,31 @@ pub(crate) fn source_status(label: &str, active: bool) -> Result<()> {
 }
 
 // A travelling segment shows liveness without inventing a build percentage.
-fn pulse(width: usize, tick: usize) -> String {
+fn pulse(width: usize, tick: usize, term: Terminal) -> String {
     let travel = width - 3;
     let offset = travel.abs_diff(tick % (2 * travel));
-    format!("[{}###{}]", " ".repeat(offset), " ".repeat(travel - offset))
+    if !term.unicode {
+        return format!("[{}###{}]", " ".repeat(offset), " ".repeat(travel - offset));
+    }
+    format!(
+        "{}{}{}",
+        term.color.paint(Role::Border, &"─".repeat(offset)),
+        term.color.paint(Role::Accent, "━━━"),
+        term.color.paint(Role::Border, &"─".repeat(travel - offset))
+    )
 }
 
 fn with_bar<T>(label: &str, work: impl FnOnce() -> T) -> T {
     let term = source_terminal();
     let title = heading(label, term);
     let width = term.map_or(0, |t| t.width.saturating_sub(label.len() + 9).min(22));
-    if width < 6 {
+    let Some(term) = term.filter(|_| width >= 6) else {
         eprintln!("{title}");
         return work();
-    }
+    };
     std::thread::scope(|scope| {
         let (stop, clock) = std::sync::mpsc::channel::<()>();
-        eprint!("{title}  {}", pulse(width, 0));
+        eprint!("{title}  {}", pulse(width, 0, term));
         scope.spawn(move || {
             let mut tick = 0;
             while matches!(
@@ -103,7 +111,7 @@ fn with_bar<T>(label: &str, work: impl FnOnce() -> T) -> T {
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout)
             ) {
                 tick += 1;
-                eprint!("\r{title}  {}", pulse(width, tick));
+                eprint!("\r{title}  {}", pulse(width, tick, term));
             }
             eprint!("\r\x1b[2K");
         });
@@ -111,6 +119,17 @@ fn with_bar<T>(label: &str, work: impl FnOnce() -> T) -> T {
         drop(stop);
         result
     })
+}
+
+pub(crate) fn build_work<T>(
+    label: &str,
+    work: impl FnOnce(BuildOutput<'_>) -> Result<T>,
+) -> Result<T> {
+    if crate::web::jobs::is_web_get() || source_terminal().is_some() {
+        source_work(label, work)
+    } else {
+        work(BuildOutput::Stream)
+    }
 }
 
 pub(crate) fn source_work<T>(

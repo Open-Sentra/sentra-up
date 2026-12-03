@@ -1,4 +1,4 @@
-"""Exercise direct `get tap --from source` offline on a macOS or Linux PTY."""
+"""Exercise direct `get tap --from source` offline on a Linux PTY."""
 import errno
 import fcntl
 import json

@@ -24,7 +24,7 @@ pub const BINARY_UPDATES_SUPPORTED: bool = cfg!(target_os = "linux");
 fn require_binary_updates() -> Result<()> {
     ensure!(
         BINARY_UPDATES_SUPPORTED,
-        "Controller release binaries are Linux-only. To update on this platform, rebuild sentra-up from source for your native system."
+        "On macOS, download the matching macOS controller from GitHub Releases, verify SHA256SUMS, and run sudo ./sentra-up-macos-<arch> setup --upgrade."
     );
     Ok(())
 }
@@ -283,10 +283,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn explicit_updates_direct_macos_users_to_source() {
+    fn explicit_updates_direct_macos_users_to_native_asset() {
         for action in [Action::Check, Action::Apply] {
             let err = run(action, None).unwrap_err();
-            assert!(err.to_string().contains("rebuild sentra-up from source"));
+            assert!(err.to_string().contains("setup --upgrade"));
         }
     }
 }

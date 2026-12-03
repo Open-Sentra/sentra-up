@@ -161,6 +161,7 @@ impl Jobs {
             let prompts = if matches!(
                 form.operation.as_str(),
                 "get"
+                    | "build"
                     | "configure"
                     | "configure-set"
                     | "offline-create"
@@ -206,10 +207,11 @@ impl Jobs {
                     operation: form.operation,
                     source_progress: matches!(
                         &cmd,
-                        crate::Cmd::Get {
-                            from: Some(crate::acquire::Source::Source),
-                            ..
-                        }
+                        crate::Cmd::Build { .. }
+                            | crate::Cmd::Get {
+                                from: Some(crate::acquire::Source::Source),
+                                ..
+                            }
                     )
                     .then(SourceProgress::default),
                     status: "running".into(),
@@ -347,7 +349,10 @@ fn receive(mut stream: UnixStream, data: &Mutex<Active>) -> Result<()> {
             a.reply = Some(stream);
         }
         SocketMessage::Phase { source_progress } => {
-            ensure!(a.report.operation == "get", "Unexpected source progress.");
+            ensure!(
+                matches!(a.report.operation.as_str(), "get" | "build"),
+                "Unexpected source progress."
+            );
             a.report.source_progress = Some(source_progress);
             drop(a);
             // The child can exit immediately after its final label. Acknowledge

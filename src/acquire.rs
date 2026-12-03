@@ -3,7 +3,7 @@ use crate::{
     console::{
         self,
         progress::{self, State},
-        terminal::{self, BuildOutput},
+        terminal,
     },
     github::Github,
     package, Cli,
@@ -57,6 +57,10 @@ pub fn source_dir(cli: &Cli) -> Result<PathBuf> {
     }
     crate::workspace(cli)
 }
+pub(crate) fn require_build_host() -> Result<()> {
+    ensure!(cfg!(target_os = "linux"), "Build Linux engine packages on a Linux x86-64 or ARM64 host. On macOS, use --from release to download a prepared package.");
+    Ok(())
+}
 pub fn prepare(cli: &Cli, engine: &Engine, from: Source, version: Option<&str>) -> Result<PathBuf> {
     let root = source_dir(cli)?;
     let out = std::path::absolute(
@@ -76,13 +80,15 @@ pub fn prepare(cli: &Cli, engine: &Engine, from: Source, version: Option<&str>) 
             catalog::valid_version(version)?;
             fs::create_dir_all(&root)?;
             let root = root.canonicalize()?;
-            gh.clone_missing(&root, engine, BuildOutput::Stream)?;
-            package::build(&root, &out, engine, version, true, BuildOutput::Stream)
+            progress::build_work(&format!("Preparing {}", display_name(engine)), |output| {
+                gh.clone_missing(&root, engine, output)?;
+                package::build(&root, &out, engine, version, true, output)
+            })
         }
     }
 }
 
-fn display_name(engine: &Engine) -> &str {
+pub(crate) fn display_name(engine: &Engine) -> &str {
     match engine.id {
         "tap" => "TAP",
         "physics" => "Physics",
@@ -93,6 +99,7 @@ fn display_name(engine: &Engine) -> &str {
 }
 
 fn sources(cli: &Cli, engines: &[&Engine], gh: &Github, out: &Path) -> Result<Vec<PathBuf>> {
+    require_build_host()?;
     let root = source_dir(cli)?;
     fs::create_dir_all(&root)?;
     let root = root.canonicalize()?;
@@ -289,7 +296,8 @@ pub fn get(cli: &Cli, component: &str, from: Option<Source>, root: &Path) -> Res
                     }
                 }
             }
-            if !missing.is_empty()
+            if cfg!(target_os = "linux")
+                && !missing.is_empty()
                 && yes("Use source repositories for the engines that could not be downloaded?")?
             {
                 from_source = true;

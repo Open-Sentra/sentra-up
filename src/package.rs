@@ -325,6 +325,20 @@ pub struct Verified {
     pub legacy: bool,
 }
 
+/// Locate an open directory for path-based readers. Perform removal relative
+/// to the open handle because Darwin returns a pathname that may be renamed.
+pub(crate) fn directory_path(dir: &File) -> io::Result<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+        Ok(OsString::from_vec(rustix::fs::getpath(dir)?.into_bytes()).into())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        use std::os::fd::AsRawFd;
+        Ok(format!("/proc/self/fd/{}", dir.as_raw_fd()).into())
+    }
+}
 pub(crate) fn open_directory(path: &Path) -> Result<File> {
     Ok(File::options()
         .read(true)
@@ -494,6 +508,9 @@ pub fn verify(p: &Path) -> Result<Verified> {
         );
         (e, binary, true)
     };
+    if !legacy {
+        architecture(&p.join(&binary))?;
+    }
     ensure!(
         fs::metadata(p.join(&binary))?.permissions().mode() & 0o111 != 0,
         "binary is not executable"

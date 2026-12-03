@@ -8,9 +8,9 @@ use std::{
     io::Read,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
+#[cfg(not(target_os = "macos"))]
 fn counters() -> Option<(u64, u64)> {
     let s = fs::read_to_string("/proc/stat").ok()?;
     let ticks: Vec<u64> = s
@@ -24,6 +24,7 @@ fn counters() -> Option<(u64, u64)> {
         .ok()?;
     Some((ticks.iter().sum(), ticks.get(3)? + ticks.get(4)?))
 }
+#[cfg(not(target_os = "macos"))]
 fn numbers(path: &str) -> Vec<f64> {
     fs::read_to_string(path)
         .unwrap_or_default()
@@ -31,9 +32,10 @@ fn numbers(path: &str) -> Vec<f64> {
         .filter_map(|s| s.parse().ok())
         .collect()
 }
+#[cfg(not(target_os = "macos"))]
 pub fn metrics() -> Value {
     let first = counters();
-    std::thread::sleep(Duration::from_millis(150));
+    std::thread::sleep(std::time::Duration::from_millis(150));
     let cpu = first.zip(counters()).and_then(|((a, i), (b, j))| {
         let total = b.checked_sub(a)?;
         let busy = total.checked_sub(j.checked_sub(i)?)?;
@@ -54,12 +56,6 @@ pub fn metrics() -> Value {
     let mem=kb("MemTotal:").zip(kb("MemAvailable:")).map(|(total,available)| {
         json!({"total":total, "used":total.saturating_sub(available), "available":available})
     });
-    let disk = rustix::fs::statvfs("/").ok().map(|v| {
-        json!({
-            "mount":"/", "total":v.f_blocks*v.f_frsize,
-            "used":(v.f_blocks-v.f_bfree)*v.f_frsize, "available":v.f_bavail*v.f_frsize
-        })
-    });
     let cpu_count = fs::read_to_string("/proc/stat").ok().map(|s| {
         s.lines()
             .filter(|l| {
@@ -72,12 +68,40 @@ pub fn metrics() -> Value {
     json!({
         "sampled":crate::activity::now(),
         "host":fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default().trim(),
-        "cpu_percent":cpu, "cpus":cpu_count, "memory":mem, "disk":disk,
+        "cpu_percent":cpu, "cpus":cpu_count, "memory":mem, "disk":disk_metrics(),
         "uptime":numbers("/proc/uptime").first(),
         "load":numbers("/proc/loadavg").into_iter().take(3).collect::<Vec<_>>()
     })
 }
+fn disk_metrics() -> Option<Value> {
+    rustix::fs::statvfs("/").ok().map(|v| {
+        json!({
+            "mount":"/", "total":v.f_blocks*v.f_frsize,
+            "used":(v.f_blocks-v.f_bfree)*v.f_frsize, "available":v.f_bavail*v.f_frsize
+        })
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub fn metrics() -> Value {
+    use sysinfo::{System, MINIMUM_CPU_UPDATE_INTERVAL};
+    let mut system = System::new();
+    system.refresh_cpu_usage();
+    system.refresh_memory();
+    std::thread::sleep(MINIMUM_CPU_UPDATE_INTERVAL);
+    system.refresh_cpu_usage();
+    let load = System::load_average();
+    json!({
+        "sampled":crate::activity::now(), "host":System::host_name().unwrap_or_default(),
+        "cpu_percent":system.global_cpu_usage(), "cpus":system.cpus().len(),
+        "memory":{"total":system.total_memory(), "used":system.used_memory(), "available":system.available_memory()},
+        "disk":disk_metrics(), "uptime":System::uptime(), "load":[load.one,load.five,load.fifteen]
+    })
+}
 pub fn services() -> Value {
+    if cfg!(target_os = "macos") {
+        return json!({"sampled":crate::activity::now(),"units":[],"error":"Engine services run on Linux hosts with systemd."});
+    }
     let mut units = Vec::new();
     for e in catalog::ENGINES {
         units.push((Some(e.id), e.unit, true));

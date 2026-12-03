@@ -1,7 +1,7 @@
-name: Native Linux
+name: Native controllers
 "on":
   push:
-    branches: [main]
+    branches: [main, macos-optimization]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -42,13 +42,20 @@ jobs:
             fi
           done
       - run: tests/native.sh target/release/sentra-up --disposable-systemd
+        env:
+          SENTRAUP_FIXTURE_ARCHIVE: ${{ runner.temp }}/engine-fixture.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: engine-test-${{ matrix.arch }}
+          path: ${{ runner.temp }}/engine-fixture.tar.gz
+          if-no-files-found: error
       - name: Stage tested controller
         run: |
           mkdir -p dist
           vsix=$(target/release/sentra-up vscode info | jq -r .vsix)
-          cp "$vsix" "dist/extension-${{ matrix.arch }}.vsix"
+          cp "$vsix" "dist/extension-linux-${{ matrix.arch }}.vsix"
           cp target/release/sentra-up "dist/sentra-up-linux-${{ matrix.arch }}"
-          target/release/sentra-up --version > "dist/version-${{ matrix.arch }}"
+          target/release/sentra-up --version > "dist/version-linux-${{ matrix.arch }}"
       - name: Test the packaged VSIX in VS Code
         if: matrix.arch == 'x86_64'
         run: |
@@ -61,9 +68,45 @@ jobs:
           name: controller-${{ matrix.arch }}
           path: dist/
           if-no-files-found: error
+  macos:
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, arch: aarch64, machine: arm64 }
+          - { runner: macos-15-intel, arch: x86_64, machine: x86_64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: test "$(uname -m)" = "${{ matrix.machine }}"
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: engine-test-${{ matrix.arch }}
+          path: ${{ runner.temp }}
+      - run: python3 tests/macos.py target/release/sentra-up "$RUNNER_TEMP/engine-fixture.tar.gz"
+      - name: Stage tested macOS controller
+        run: |
+          mkdir -p dist
+          vsix=$(target/release/sentra-up vscode info | jq -r .vsix)
+          cp "$vsix" "dist/extension-macos-${{ matrix.arch }}.vsix"
+          cp target/release/sentra-up "dist/sentra-up-macos-${{ matrix.arch }}"
+          target/release/sentra-up --version > "dist/version-macos-${{ matrix.arch }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: controller-macos-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
   publish:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'Open-Sentra/sentra-up'
-    needs: linux
+    needs: [linux, macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
