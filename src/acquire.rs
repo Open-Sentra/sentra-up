@@ -57,6 +57,10 @@ pub fn source_dir(cli: &Cli) -> Result<PathBuf> {
     }
     crate::workspace(cli)
 }
+pub(crate) fn require_build_host() -> Result<()> {
+    ensure!(cfg!(target_os = "linux"), "Build Linux engine packages on a Linux x86-64 or ARM64 host. On macOS, use --from release to download a prepared package.");
+    Ok(())
+}
 pub fn prepare(cli: &Cli, engine: &Engine, from: Source, version: Option<&str>) -> Result<PathBuf> {
     let root = source_dir(cli)?;
     let out = std::path::absolute(
@@ -76,25 +80,42 @@ pub fn prepare(cli: &Cli, engine: &Engine, from: Source, version: Option<&str>) 
             catalog::valid_version(version)?;
             fs::create_dir_all(&root)?;
             let root = root.canonicalize()?;
-            gh.clone_missing(&root, engine)?;
-            package::build(&root, &out, engine, version, true)
+            progress::build_work(&format!("Preparing {}", display_name(engine)), |output| {
+                gh.clone_missing(&root, engine, output)?;
+                package::build(&root, &out, engine, version, true, output)
+            })
         }
     }
 }
 
+pub(crate) fn display_name(engine: &Engine) -> &str {
+    match engine.id {
+        "tap" => "TAP",
+        "physics" => "Physics",
+        "control-plane" => "Control Plane",
+        "cartograph" => "Cartograph",
+        name => name,
+    }
+}
+
 fn sources(cli: &Cli, engines: &[&Engine], gh: &Github, out: &Path) -> Result<Vec<PathBuf>> {
+    require_build_host()?;
     let root = source_dir(cli)?;
     fs::create_dir_all(&root)?;
     let root = root.canonicalize()?;
     for e in engines {
         crate::activity::step(&format!("Checking the {} source repository.", e.id));
-        gh.clone_missing(&root, e)?;
+        progress::source_work(&format!("Checking {} source", display_name(e)), |output| {
+            gh.clone_missing(&root, e, output)
+        })?;
     }
     if !yes("The source repositories are ready. Build now?")? {
+        progress::source_status("Preparation skipped", false)?;
         return Ok(vec![]);
     }
     let default = env!("SENTRAUP_VERSION");
     let Some(version) = ask(&format!("Package version [{default}]:"))? else {
+        progress::source_status("Preparation skipped", false)?;
         return Ok(vec![]);
     };
     let version = if version.is_empty() {
@@ -105,22 +126,43 @@ fn sources(cli: &Cli, engines: &[&Engine], gh: &Github, out: &Path) -> Result<Ve
     catalog::valid_version(version)?;
     let mut packages = Vec::new();
     for e in engines {
-        let path = progress::stage(&format!("Build and verify the {} package", e.id), || {
-            package::build(&root, out, e, version, true)
+        let name = display_name(e);
+        let path = progress::source_work(&format!("Preparing {name}"), |output| {
+            package::build(&root, out, e, version, true, output)
         })?;
+        progress::source_status(&format!("{name} ready"), false)?;
         println!("Package: {}", terminal::field(path.display()));
         packages.push(path);
     }
     Ok(packages)
 }
-fn install(packages: &[PathBuf], root: &Path) -> Result<()> {
+fn install(packages: &[PathBuf], root: &Path, from_source: bool) -> Result<()> {
     if packages.is_empty() {
         return Ok(());
     }
-    println!("Installation target: {}", terminal::field(root.display()));
-    progress::event(State::Wait, "Waiting for installation approval");
-    if !yes("Install the prepared packages?")? {
-        progress::event(State::Skip, "Package installation skipped");
+    if !cfg!(target_os = "linux") && root.canonicalize().is_ok_and(|p| crate::live(&p)) {
+        let message = "Packages ready. Install engine services on a Linux host with systemd.";
+        if from_source {
+            progress::source_status(message, false)?;
+        } else {
+            println!("{message}");
+        }
+        return Ok(());
+    }
+    let target = format!("Installation target: {}", terminal::field(root.display()));
+    println!("{target}");
+    let mut question = "Install the prepared packages?".to_owned();
+    if from_source && crate::web::jobs::is_web_get() {
+        question = format!("{target}. {question}");
+    } else if !from_source {
+        progress::event(State::Wait, "Waiting for installation approval");
+    }
+    if !yes(&question)? {
+        if from_source {
+            progress::source_status("Installation skipped", false)?;
+        } else {
+            progress::event(State::Skip, "Package installation skipped");
+        }
         return Ok(());
     }
     let live = root.canonicalize()? == Path::new("/");
@@ -145,9 +187,26 @@ fn install(packages: &[PathBuf], root: &Path) -> Result<()> {
             ensure!(path.is_file(), "Configuration file not found: {config}");
             args.extend(["--config".into(), path.as_os_str().into()]);
         }
-        progress::stage(&format!("Install {component}"), || {
-            console::native(&args, live)
-        })?;
+        if from_source {
+            let name = display_name(engine);
+            let label = format!("Installing {name}");
+            if live && !crate::web::jobs::is_web_get() {
+                // sudo and systemd must retain their terminal, including password prompts.
+                progress::source_status(&label, true)?;
+                console::native(&args, live)?;
+            } else {
+                progress::source_work(&label, |output| {
+                    let mut cmd = console::native_command(live, crate::web::jobs::is_web_get())?;
+                    crate::activity::attach(&mut cmd);
+                    output.run(cmd.args(&args), false)
+                })?;
+            }
+            progress::source_status(&format!("{name} installed"), false)?;
+        } else {
+            progress::stage(&format!("Install {component}"), || {
+                console::native(&args, live)
+            })?;
+        }
     }
     if let Some(manager) = selected.get("control-plane") {
         if yes("Also install the Control Plane loopback policy required by TAP and Physics?")? {
@@ -194,6 +253,12 @@ pub fn get(cli: &Cli, component: &str, from: Option<Source>, root: &Path) -> Res
     describe(&engines, &dir);
     let mode = match from {
         Some(mode) => mode,
+        None if !cfg!(target_os = "linux") => {
+            if !yes("Download published Linux engine packages from GitHub Releases?")? {
+                return Ok(());
+            }
+            Source::Release
+        }
         None => loop {
             println!("  1  Download from GitHub Releases\n  2  Clone missing repositories and use local sources");
             match ask("Selection [Enter to return to the console]:")?
@@ -213,6 +278,7 @@ pub fn get(cli: &Cli, component: &str, from: Option<Source>, root: &Path) -> Res
             .unwrap_or_else(|| dir.join("sentra-up-output")),
     )?;
     let gh = Github::connect(false);
+    let mut from_source = matches!(mode, Source::Source);
     let packages = match mode {
         Source::Source => sources(cli, &engines, &gh, &out)?,
         Source::Release => {
@@ -231,14 +297,18 @@ pub fn get(cli: &Cli, component: &str, from: Option<Source>, root: &Path) -> Res
                     }
                     Err(err) => {
                         eprintln!("{}: {}", e.id, terminal::diagnostic(&format!("{err:#}")));
-                        progress::event(State::Warn, "A source build is available");
+                        if cfg!(target_os = "linux") {
+                            progress::event(State::Warn, "A source build is available");
+                        }
                         missing.push(e);
                     }
                 }
             }
-            if !missing.is_empty()
+            if cfg!(target_os = "linux")
+                && !missing.is_empty()
                 && yes("Use source repositories for the engines that could not be downloaded?")?
             {
+                from_source = true;
                 packages.extend(sources(cli, &missing, &gh, &out)?);
             } else if packages.is_empty() {
                 anyhow::bail!("No installable release was available.")
@@ -246,5 +316,5 @@ pub fn get(cli: &Cli, component: &str, from: Option<Source>, root: &Path) -> Res
             packages
         }
     };
-    install(&packages, root).context("engine installation")
+    install(&packages, root, from_source).context("engine installation")
 }

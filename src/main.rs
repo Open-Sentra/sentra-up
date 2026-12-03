@@ -190,7 +190,7 @@ enum Cmd {
     Inspect {
         component: String,
     },
-    /// Build as the calling user. --service runs the same build as a systemd user service
+    /// Build a Linux engine as the calling user. --service uses a systemd user service
     Build {
         component: String,
         #[arg(long)]
@@ -233,7 +233,7 @@ enum Cmd {
         #[arg(long, conflicts_with = "prefix")]
         config: Option<PathBuf>,
     },
-    /// Install this executable and enable its administration service
+    /// Install this executable and its alias; on Linux also enable the administration service
     Setup {
         /// Replace a previously installed controller executable
         #[arg(long)]
@@ -274,6 +274,43 @@ enum Cmd {
     },
 }
 impl Cmd {
+    /// Check before requesting privileges, including in the console and web panel.
+    fn check_host(&self) -> Result<()> {
+        if cfg!(target_os = "linux") {
+            return Ok(());
+        }
+        let needs_linux = match self {
+            Self::Install {
+                root, prefix: None, ..
+            }
+            | Self::InstallPolicy { root, .. } => root.canonicalize().is_ok_and(|p| live(&p)),
+            Self::Build { .. }
+            | Self::Prepare {
+                from: acquire::Source::Source,
+                ..
+            }
+            | Self::Get {
+                from: Some(acquire::Source::Source),
+                ..
+            } => return acquire::require_build_host(),
+            Self::Run { .. }
+            | Self::Start { .. }
+            | Self::Stop { .. }
+            | Self::Enable { .. }
+            | Self::Disable { .. }
+            | Self::Status { .. }
+            | Self::Services
+            | Self::Serve
+            | Self::Configure(_)
+            | Self::Logs { .. }
+            | Self::Doctor { .. }
+            | Self::Offline { .. } => true,
+            _ => false,
+        };
+        ensure!(!needs_linux, "This operation requires a Linux engine host with systemd. On {}, use the controller CLI locally and run service operations on Linux.", env::consts::OS);
+        Ok(())
+    }
+
     fn tracked(&self) -> bool {
         !matches!(
             self,
@@ -346,6 +383,9 @@ fn run() -> Result<()> {
     dispatch(&Cli::parse())
 }
 fn dispatch(cli: &Cli) -> Result<()> {
+    if let Some(cmd) = &cli.cmd {
+        cmd.check_host()?;
+    }
     activity::tracked(cli, || {
         if let Some(cmd @ (Cmd::Install { .. } | Cmd::Start { .. } | Cmd::Stop { .. })) = &cli.cmd {
             if vscode::client() && unsafe { libc::geteuid() } != 0 && console::elevated(cmd) {
@@ -504,7 +544,8 @@ fn execute(cli: &Cli) -> Result<()> {
                 if env::var_os("XDG_STATE_HOME").is_some() {
                     runner.arg("--setenv=XDG_STATE_HOME");
                 }
-                return console::terminal::build_tool(
+                // Pass the terminal through to the controller running inside the service.
+                return checked(
                     runner
                         .arg(env::current_exe()?)
                         .arg("--source-root")
@@ -512,16 +553,14 @@ fn execute(cli: &Cli) -> Result<()> {
                         .arg("--output-root")
                         .arg(out)
                         .args(["build", component, "--version", version]),
-                    false,
                 );
             }
             for e in engines {
-                println!(
-                    "{}",
-                    console::terminal::field(
-                        package::build(&root, &out, e, version, false)?.display()
-                    )
-                );
+                let label = format!("Preparing {}", acquire::display_name(e));
+                let path = console::progress::build_work(&label, |output| {
+                    package::build(&root, &out, e, version, false, output)
+                })?;
+                println!("{}", console::terminal::field(path.display()));
             }
         }
         Cmd::ExportV2 {

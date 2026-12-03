@@ -200,7 +200,11 @@ fn eval(
         from, component, ..
     }) = &mut child.cmd
     {
-        if from.is_none() && term.controls && term.color != terminal::Color::Plain {
+        if from.is_none()
+            && term.controls
+            && term.color != terminal::Color::Plain
+            && cfg!(target_os = "linux")
+        {
             catalog::selection(component)?;
             *from = menu::choose(term)?;
             if from.is_none() {
@@ -225,6 +229,7 @@ fn eval(
                 println!("The console is already open. Type help to list commands.")
             }
             Some(cmd) if elevated(cmd) || matches!(cmd, Cmd::Run { .. }) => {
+                cmd.check_host()?;
                 crate::activity::tracked(&child, || {
                     native(
                         &args.iter().map(OsString::from).collect::<Vec<_>>(),
@@ -260,7 +265,8 @@ pub fn open(cli: &Cli) -> Result<()> {
     } else {
         None
     };
-    let auto_check = io::stdin().is_terminal()
+    let auto_check = crate::update::BINARY_UPDATES_SUPPORTED
+        && io::stdin().is_terminal()
         && io::stdout().is_terminal()
         && env::var_os("SENTRAUP_NO_UPDATE_CHECK").is_none();
     let mut available = if auto_check {
@@ -336,7 +342,7 @@ pub fn open(cli: &Cli) -> Result<()> {
             let input = if std::mem::take(&mut welcome) {
                 match line.trim() {
                     "1" => "get --from release",
-                    "2" => "get --from source",
+                    "2" if cfg!(target_os = "linux") => "get --from source",
                     _ => &line,
                 }
             } else {

@@ -19,12 +19,9 @@ fn settings() -> Settings {
 #[test]
 fn host_profile_renders_operator_and_network_into_separate_files() -> Result<()> {
     let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
     let store = |id: &str, file: &str, body: &str| -> Result<()> {
-        let path = dir
-            .path()
-            .join(id)
-            .join(catalog::engine(id)?.project)
-            .join(file);
+        let path = root.join(id).join(catalog::engine(id)?.project).join(file);
         fs::create_dir_all(path.parent().unwrap())?;
         fs::write(path, body)?;
         Ok(())
@@ -82,9 +79,9 @@ fn host_profile_renders_operator_and_network_into_separate_files() -> Result<()>
     };
     let packages = catalog::ENGINES
         .iter()
-        .map(|e| (e.id.to_owned(), dir.path().join(e.id)))
+        .map(|e| (e.id.to_owned(), root.join(e.id)))
         .collect();
-    let files = render::settings(&p, &packages, dir.path(), host::TapRules::Packaged)?;
+    let files = render::settings(&p, &packages, &root, host::TapRules::Packaged)?;
     let toml = |s: &String| toml::from_str::<Value>(s);
     let m = toml(&files["/etc/sentra/manager-local-cli.toml"])?;
     assert_eq!(m["auth"]["local_cli_principals"][0]["uid"], 1234);
@@ -109,7 +106,7 @@ fn host_profile_renders_operator_and_network_into_separate_files() -> Result<()>
     p.settings.origin = Some("https://console.example.org".into());
     p.settings.exchange_url = Some("https://auth.example.org/exchange".into());
     p.settings.appliance_id = Some("site-1".into());
-    let files = render::settings(&p, &packages, dir.path(), host::TapRules::Packaged)?;
+    let files = render::settings(&p, &packages, &root, host::TapRules::Packaged)?;
     let m = toml(&files["/etc/sentra/sentra-manager.toml"])?;
     assert_eq!(m["auth"]["public_origin"], "https://console.example.org");
     assert_eq!(

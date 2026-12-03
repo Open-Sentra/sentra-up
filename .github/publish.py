@@ -32,17 +32,17 @@ def digest(path):
 def publish():
     if git("rev-parse", "HEAD") != commit:
         raise ValueError("checkout does not match the build")
-    arches = ["x86_64", "aarch64"]
-    versions = {(dist / f"version-{a}").read_text().strip() for a in arches}
+    targets = [f"{os}-{arch}" for os in ("linux", "macos") for arch in ("x86_64", "aarch64")]
+    versions = {(dist / f"version-{a}").read_text().strip() for a in targets}
     if len(versions) != 1:
         raise ValueError("architectures disagree on the release version")
     match = re.fullmatch(r"sentra-up (\d+\.\d+\.\d+)", versions.pop())
     if not match:
         raise ValueError("expected a stable controller build")
     tag = "v" + match[1]
-    files = [dist / f"sentra-up-linux-{a}" for a in arches]
-    embedded = [dist / f"extension-{a}.vsix" for a in arches]
-    if digest(embedded[0]) != digest(embedded[1]):
+    files = [dist / f"sentra-up-{a}" for a in targets]
+    embedded = [dist / f"extension-{a}.vsix" for a in targets]
+    if len({digest(asset) for asset in embedded}) != 1:
         raise ValueError("controller bundles contain different extensions")
     extension = dist / f"sentra-up-vscode-{match[1]}.vsix"
     extension.write_bytes(embedded[0].read_bytes())
@@ -73,9 +73,9 @@ def publish():
     base = prior if re.fullmatch(r"v\d+\.\d+\.\d+", prior) else ""
     changes = git("log", "--first-parent", "--format=- %s (%h)%n%w(0,2,2)%b%w(0,0,0)", f"{base}..{commit}" if base else commit)
     notes = dist / "notes.md"
-    notes.write_text(f"""Sentra Up {tag} for Linux x86-64 and ARM64. Both native builds passed the CLI, web panel and systemd integration tests.
+    notes.write_text(f"""Sentra Up {tag} for Linux and macOS on x86-64 and ARM64. The Linux builds passed the systemd integration suite. The macOS builds passed the controller installation and local panel tests.
 
-The same VS Code extension is embedded in both controllers and available below as `{extension.name}`.
+The same VS Code extension is embedded in all four controllers and available below as `{extension.name}`.
 The Zed extension source is available as `{zed_extension.name}`. Its WebAssembly build passed in CI; installation inside Zed requires the matching controller and a manual dev-extension import.
 
 ## Changes
@@ -84,7 +84,7 @@ The Zed extension source is available as `{zed_extension.name}`. Its WebAssembly
 
 ## Install or upgrade
 
-Download the binary matching your architecture and verify it before installation.
+On Linux, download the binary matching your architecture and verify it before installation.
 
 ```bash
 asset="sentra-up-linux-$(uname -m)"
@@ -94,7 +94,7 @@ sha256sum --ignore-missing --check SHA256SUMS &&
   sudo "./$asset" setup
 ```
 
-For an existing installation, use `setup --upgrade`. Starting with v0.6.0, use `sentra-up update check` or `sentra-up update apply`. The interactive console also offers newer releases at startup.
+On macOS, download `sentra-up-macos-aarch64` for Apple Silicon or `sentra-up-macos-x86_64` for Intel. Verify the asset against `SHA256SUMS`, make it executable and run its `setup` command with sudo. For an existing installation, use `setup --upgrade`. On Linux, use `sentra-up update check` or `sentra-up update apply`. The interactive console also offers newer releases at startup.
 
 ## VS Code
 

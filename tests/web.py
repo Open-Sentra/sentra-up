@@ -22,7 +22,12 @@ class Panel:
         self.new_console()
         self.token = ""
         self.password = secrets.token_urlsafe(24)
-        self.open()
+        try:
+            self.open()
+        except BaseException:
+            self.proc.kill()
+            self.proc.wait()
+            raise
 
     def new_console(self):
         self.proc = subprocess.Popen(
@@ -45,6 +50,8 @@ class Panel:
         password_hint = False
         for line in self.proc.stdout:
             assert self.password not in line
+            if "sentra-up:" in line or "[FAIL]" in line:
+                raise AssertionError(f"panel startup failed: {line.strip()}")
             if "Enter a password of at least 8 characters." in line:
                 password_hint = True
             assert "Web panel is running:" not in line, "previous panel still running"
@@ -150,6 +157,7 @@ def exercise(cli, lab, live):
         assert "checks" in json.loads(panel.wait()["log"])
         panel.start("configure")
         waiting = panel.wait(prompt=True)
+        assert "source_progress" not in waiting
         assert "Capture interface" in waiting["prompt"]["text"] or "package" in waiting["prompt"]["text"]
         panel.call("cancel", {"id": waiting["id"]}, 204)
         panel.wait(expected="cancelled")
@@ -166,11 +174,13 @@ def exercise(cli, lab, live):
         # the same HTTP session. All subsequent jobs run without this console.
         panel.start("get", engine="tap", source="source")
         waiting = panel.wait(prompt=True)
+        assert not waiting["source_progress"]["active"]
         panel.proc.communicate("exit\n", timeout=8)
         assert panel.proc.returncode == 0
         assert panel.call("job")["id"] == waiting["id"]
         panel.reply("Build now", "n")
-        panel.wait()
+        skipped = panel.wait()["source_progress"]
+        assert skipped["label"] and not skipped["active"], skipped
         reopened = panel.separate_console("open web\nexit\n")
         assert f"Web panel is running: {panel.url}" in reopened and "Web port" not in reopened
         assert panel.call("state")["user"] == "operator"
@@ -229,21 +239,22 @@ def exercise(cli, lab, live):
             panel.start("get", engine="tap", source="release", root=str(target))
             panel.reply("Install the prepared packages", "y")
             panel.reply("configuration file", "")
-            panel.wait()
+            assert "source_progress" not in panel.wait()
             assert (target / "var/lib/sentra-up/tap.json").is_file()
             panel.start("get", engine="physics", source="source", root=str(target))
             panel.reply("Build now", "y")
             panel.reply("Package version", "0.4.1")
             panel.reply("Install the prepared packages", "y")
             panel.reply("configuration file", "")
-            panel.wait()
+            installed = panel.wait()["source_progress"]
+            assert installed["label"] and not installed["active"], installed
             assert (target / "var/lib/sentra-up/physics.json").is_file()
             panel.start("get", engine="physics", source="source")
             waiting = panel.wait(prompt=True)
             panel.call("job", {"operation": "plan"}, 400)
             panel.call("answer", {"id": waiting["id"], "number": 999, "answer": "y"}, 409)
             panel.call("cancel", {"id": waiting["id"]}, 204)
-            panel.wait(expected="cancelled")
+            assert not panel.wait(expected="cancelled")["source_progress"]["active"]
             candidates = panel.call("state")["packages"]
             panel.start("verify", package=candidates[0])
             assert json.loads(panel.wait()["log"])["artifact_verified"]

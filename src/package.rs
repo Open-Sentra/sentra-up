@@ -1,4 +1,7 @@
-use crate::catalog::{self, Engine};
+use crate::{
+    catalog::{self, Engine},
+    console::terminal::BuildOutput,
+};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -199,13 +202,20 @@ pub fn output_directory(root: &Path, out: &Path) -> Result<PathBuf> {
     }
     Ok(out)
 }
-pub fn build(root: &Path, out: &Path, e: &Engine, version: &str, reuse: bool) -> Result<PathBuf> {
+pub fn build(
+    root: &Path,
+    out: &Path,
+    e: &Engine,
+    version: &str,
+    reuse: bool,
+    output: BuildOutput<'_>,
+) -> Result<PathBuf> {
     crate::activity::step(&format!("Preparing {} package version {}.", e.id, version));
     let (src, sha, lock) = commit(root, e)?;
     let out = output_directory(root, out)?;
     let work = TempDir::new_in(&out)?;
     let checkout = work.path().join("source");
-    crate::console::terminal::build_tool(
+    output.run(
         Command::new("git")
             .args(["clone", "--quiet", "--no-local", "--no-checkout", "--"])
             .arg(&src)
@@ -267,7 +277,10 @@ pub fn build(root: &Path, out: &Path, e: &Engine, version: &str, reuse: bool) ->
         &out.join("plans").join(format!("{plan_id}.json")),
         &plan_bytes,
     )?;
-    eprintln!("building {} at {} ({version})", e.id, &sha[..12]);
+    output.note(
+        format_args!("building {} at {} ({version})", e.id, &sha[..12]),
+        true,
+    )?;
     // Obtain static service inputs from the committed tree before the build runs.
     let pkg = work.path().join(&id);
     for rel in outputs.iter().filter(|rel| !rel.starts_with("target/")) {
@@ -282,7 +295,7 @@ pub fn build(root: &Path, out: &Path, e: &Engine, version: &str, reuse: bool) ->
         fs::copy(file, target)?;
     }
     let target = work.path().join("target");
-    crate::console::terminal::build_tool(
+    output.run(
         Command::new("cargo")
             .args(args)
             .env("CARGO_TARGET_DIR", &target)
@@ -293,6 +306,10 @@ pub fn build(root: &Path, out: &Path, e: &Engine, version: &str, reuse: bool) ->
     let binary = pkg.join(binary_path(e));
     fs::create_dir_all(binary.parent().unwrap())?;
     fs::copy(target.join("release").join(e.binary), &binary)?;
+    ensure!(
+        architecture(&binary)? == std::env::consts::ARCH,
+        "Native engine build produced a different architecture"
+    );
     let artifacts: BTreeMap<_, _> = package_paths
         .into_iter()
         .map(|p| Ok((p.clone(), hash(&pkg.join(p))?)))
@@ -312,6 +329,20 @@ pub struct Verified {
     pub legacy: bool,
 }
 
+/// Locate an open directory for path-based readers. Perform removal relative
+/// to the open handle because Darwin returns a pathname that may be renamed.
+pub(crate) fn directory_path(dir: &File) -> io::Result<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+        Ok(OsString::from_vec(rustix::fs::getpath(dir)?.into_bytes()).into())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        use std::os::fd::AsRawFd;
+        Ok(format!("/proc/self/fd/{}", dir.as_raw_fd()).into())
+    }
+}
 pub(crate) fn open_directory(path: &Path) -> Result<File> {
     Ok(File::options()
         .read(true)
@@ -481,6 +512,9 @@ pub fn verify(p: &Path) -> Result<Verified> {
         );
         (e, binary, true)
     };
+    if !legacy {
+        architecture(&p.join(&binary))?;
+    }
     ensure!(
         fs::metadata(p.join(&binary))?.permissions().mode() & 0o111 != 0,
         "binary is not executable"

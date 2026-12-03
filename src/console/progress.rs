@@ -1,7 +1,6 @@
-//! Presentation observer scoped to an interactive REPL dispatch. Ordinary CLI,
-//! Web jobs, child prompts and machine-readable stdout keep their own streams.
-use super::terminal::{clean, Role, Terminal};
-use anyhow::Result;
+//! REPL stage events and compact progress for source acquisition.
+use super::terminal::{clean, BuildOutput, Color, Role, Terminal};
+use anyhow::{Context, Result};
 use std::{
     cell::Cell,
     io::{self, IsTerminal, Write},
@@ -61,6 +60,102 @@ pub(crate) fn stage<T>(label: &str, work: impl FnOnce() -> Result<T>) -> Result<
     );
     result
 }
+fn source_terminal() -> Option<Terminal> {
+    let term = CURRENT
+        .get()
+        .unwrap_or_else(|| Terminal::for_output(io::stderr()));
+    (term.controls && io::stderr().is_terminal()).then_some(term)
+}
+
+fn heading(label: &str, term: Option<Terminal>) -> String {
+    let color = term.map_or(Color::Plain, |t| t.color);
+    format!("{} {}", color.paint(Role::Accent, "==>"), clean(label))
+}
+
+pub(crate) fn source_status(label: &str, active: bool) -> Result<()> {
+    if crate::web::jobs::is_web_get() {
+        return crate::web::jobs::source_progress(label, active);
+    }
+    eprintln!("{}", heading(label, source_terminal()));
+    Ok(())
+}
+
+// A travelling segment shows liveness without inventing a build percentage.
+fn pulse(width: usize, tick: usize, term: Terminal) -> String {
+    let travel = width - 3;
+    let offset = travel.abs_diff(tick % (2 * travel));
+    if !term.unicode {
+        return format!("[{}###{}]", " ".repeat(offset), " ".repeat(travel - offset));
+    }
+    format!(
+        "{}{}{}",
+        term.color.paint(Role::Border, &"─".repeat(offset)),
+        term.color.paint(Role::Accent, "━━━"),
+        term.color.paint(Role::Border, &"─".repeat(travel - offset))
+    )
+}
+
+fn with_bar<T>(label: &str, work: impl FnOnce() -> T) -> T {
+    let term = source_terminal();
+    let title = heading(label, term);
+    let width = term.map_or(0, |t| t.width.saturating_sub(label.len() + 9).min(22));
+    let Some(term) = term.filter(|_| width >= 6) else {
+        eprintln!("{title}");
+        return work();
+    };
+    std::thread::scope(|scope| {
+        let (stop, clock) = std::sync::mpsc::channel::<()>();
+        eprint!("{title}  {}", pulse(width, 0, term));
+        scope.spawn(move || {
+            let mut tick = 0;
+            while matches!(
+                clock.recv_timeout(Duration::from_millis(110)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ) {
+                tick += 1;
+                eprint!("\r{title}  {}", pulse(width, tick, term));
+            }
+            eprint!("\r\x1b[2K");
+        });
+        let result = work();
+        drop(stop);
+        result
+    })
+}
+
+pub(crate) fn build_work<T>(
+    label: &str,
+    work: impl FnOnce(BuildOutput<'_>) -> Result<T>,
+) -> Result<T> {
+    if crate::web::jobs::is_web_get() || source_terminal().is_some() {
+        source_work(label, work)
+    } else {
+        work(BuildOutput::Stream)
+    }
+}
+
+pub(crate) fn source_work<T>(
+    label: &str,
+    work: impl FnOnce(BuildOutput<'_>) -> Result<T>,
+) -> Result<T> {
+    if crate::web::jobs::is_web_get() {
+        crate::web::jobs::source_progress(label, true)?;
+        return work(BuildOutput::Stream); // The web job already owns a bounded log.
+    }
+    let log = tempfile::Builder::new()
+        .prefix("sentra-up-")
+        .suffix(".log")
+        .tempfile()?;
+    let result = with_bar(label, || work(BuildOutput::Log(log.as_file())));
+    match result {
+        Err(err) if log.as_file().metadata().is_ok_and(|m| m.len() != 0) => match log.keep() {
+            Ok((_, path)) => Err(err.context(format!("{label} failed. Log: {}", path.display()))),
+            Err(keep) => Err(err.context(format!("{label} failed (could not keep log: {keep})"))),
+        },
+        result => result.with_context(|| label.to_owned()),
+    }
+}
+
 pub(crate) struct Transfer<'a, W> {
     writer: &'a mut W,
     total: Option<u64>,

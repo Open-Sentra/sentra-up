@@ -22,7 +22,10 @@ pub(super) struct Terminal {
 }
 
 pub(super) fn columns() -> usize {
-    rustix::termios::tcgetwinsize(io::stdout())
+    output_columns(io::stdout())
+}
+fn output_columns(output: impl std::os::fd::AsFd) -> usize {
+    rustix::termios::tcgetwinsize(output)
         .ok()
         .map(|w| usize::from(w.ws_col))
         .filter(|w| *w > 0)
@@ -30,10 +33,13 @@ pub(super) fn columns() -> usize {
 }
 impl Terminal {
     pub fn detect() -> Self {
+        Self::for_output(io::stdout())
+    }
+    pub fn for_output(output: impl std::os::fd::AsFd + IsTerminal) -> Self {
         let term = env::var("TERM").unwrap_or_default();
-        let controls = io::stdin().is_terminal() && io::stdout().is_terminal() && term != "dumb";
+        let controls = io::stdin().is_terminal() && output.is_terminal() && term != "dumb";
         let mode = |key: &str| env::var(key).unwrap_or_default().to_ascii_lowercase();
-        let width = columns();
+        let width = output_columns(output);
         let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
             .iter()
             .map(|key| mode(key))
@@ -238,6 +244,33 @@ pub(crate) fn tool_log(reader: impl io::Read, mut output: impl Write) -> io::Res
         output.write_all(safe.as_bytes())?;
         if newline {
             output.write_all(b"\n")?;
+        }
+    }
+}
+/// Interactive builds capture both streams in one private diagnostic file.
+#[derive(Clone, Copy)]
+pub(crate) enum BuildOutput<'a> {
+    Stream,
+    Log(&'a std::fs::File),
+}
+impl BuildOutput<'_> {
+    pub fn note(self, message: std::fmt::Arguments<'_>, stderr: bool) -> io::Result<()> {
+        match self {
+            Self::Log(mut file) => writeln!(file, "{message}"),
+            Self::Stream if stderr => writeln!(io::stderr(), "{message}"),
+            Self::Stream => writeln!(io::stdout(), "{message}"),
+        }
+    }
+    pub fn run(
+        self,
+        cmd: &mut std::process::Command,
+        stdout_to_stderr: bool,
+    ) -> anyhow::Result<()> {
+        match self {
+            Self::Log(file) => {
+                crate::checked(cmd.stdout(file.try_clone()?).stderr(file.try_clone()?))
+            }
+            Self::Stream => build_tool(cmd, stdout_to_stderr),
         }
     }
 }

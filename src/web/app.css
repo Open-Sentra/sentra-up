@@ -685,6 +685,42 @@ pre {
   overflow-wrap: anywhere;
   font-size: 0.8rem;
 }
+#source-label,
+#source-phase:not([hidden]) + #prompt label {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#source-phase {
+  --phase-color: var(--accent);
+  padding: .85rem 1rem;
+  border: 1px solid var(--line);
+  border-inline-start: 3px solid var(--phase-color);
+  border-radius: .35rem;
+  background: var(--head);
+}
+#source-phase[data-state="failed"] { --phase-color: var(--bad); }
+#source-phase[data-state="done"] { --phase-color: var(--good); }
+#source-phase[data-state="waiting"] { --phase-color: var(--warn); }
+#source-label { font-weight: 600; }
+#source-bar {
+  height: .4rem;
+  margin-block-start: .65rem;
+  overflow: hidden;
+  border-radius: 1rem;
+  background: var(--line-soft);
+}
+#source-bar > span {
+  display: block;
+  width: 25%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--phase-color);
+  animation: source-travel 1.5s ease-in-out infinite alternate;
+}
+@keyframes source-travel { to { transform: translateX(300%); } }
+@media (prefers-reduced-motion: reduce) {
+  #source-bar > span { animation: none; width: 100%; background: repeating-linear-gradient(110deg, var(--phase-color) 0 4px, transparent 4px 8px); }
+}
 #log {
   max-height: 22rem;
   overflow: auto;

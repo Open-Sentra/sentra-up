@@ -60,10 +60,21 @@ UNIT
 done
 cmd=("$cli" --source-root "$lab/sources" --output-root "$lab/output")
 "${cmd[@]}" inspect all > /dev/null
-CARGO_NET_OFFLINE=true "${cmd[@]}" build all --version 0.1.0 > "$lab/packages"
+# Redirected direct build keeps diagnostics on stderr and
+# lists package paths on stdout; an uncached IDE prepare still returns JSON.
+CARGO_NET_OFFLINE=true "${cmd[@]}" build all --version 0.1.0 > "$lab/packages" 2> "$lab/build.stderr" || {
+  cat "$lab/build.stderr" >&2; exit 1
+}
 test "$(wc -l < "$lab/packages")" -eq 4
-SENTRAUP_CLIENT=vscode "${cmd[@]}" prepare physics --from source --version 0.1.0 </dev/null |
-  jq -e '.artifact_verified and .component=="physics"' >/dev/null
+if [[ -n ${SENTRAUP_FIXTURE_ARCHIVE:-} ]]; then
+  fixture=$(awk '/\/tap-[a-f0-9]+$/ {print; exit}' "$lab/packages")
+  tar -czf "$SENTRAUP_FIXTURE_ARCHIVE" -C "$(dirname "$fixture")" "$(basename "$fixture")"
+fi
+grep -Fq 'building tap at ' "$lab/build.stderr"
+CARGO_NET_OFFLINE=true SENTRAUP_CLIENT=vscode "$cli" --source-root "$lab/sources" --output-root "$lab/prepare-output" \
+  prepare physics --from source --version 0.1.0 </dev/null 2> "$lab/prepare.stderr" |
+  jq -e '.artifact_verified and .component=="physics"' >/dev/null || { cat "$lab/prepare.stderr" >&2; exit 1; }
+grep -Fq 'building physics at ' "$lab/prepare.stderr"
 "$cli" operations | jq -e 'any(.[]; .channel=="vscode" and .operation=="prepare" and .status=="done")' >/dev/null
 "$cli" setup --root "$lab/image"
 test -x "$lab/image/usr/local/bin/sentra-up"

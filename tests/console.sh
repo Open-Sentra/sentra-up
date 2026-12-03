@@ -100,6 +100,7 @@ grep -Eq 'sentra-up [0-9.]+$' "$work/reset"
 test "$(grep -c '^OpenSentra' "$work/reset")" -eq 2
 if LC_ALL=C grep -Fq $'\033' "$work/reset"; then exit 1; fi
 
+python3 "$(dirname "$0")/source-progress.py" "$alias_path"
 python3 "$(dirname "$0")/console-tty.py" "$alias_path"
 
 printf '2\nn\nexit\n' | "$alias_path" --source-root "$FIXTURE_ROOT" > "$work/welcome-source"
@@ -126,7 +127,9 @@ mv "$ASSETS/physics.json" "$ASSETS/unavailable.json"
 printf 'y\ny\n1.2.3\ny\n\n' | "${cmd[@]}" get physics --from release --root "$work/source-image"
 test -d "$work/checkouts/sentra-physics/.git"
 test -f "$work/source-image/var/lib/sentra-up/physics.json"
-printf 'y\n1.2.3\nn\n' | "${cmd[@]}" get physics --from source | grep -F 'Using existing repository'
+printf 'y\n1.2.3\nn\n' | "${cmd[@]}" get physics --from source > "$work/cached-source" 2>&1
+grep -Fq '==> Physics ready' "$work/cached-source"
+if grep -Fq 'Compiling' "$work/cached-source" || LC_ALL=C grep -Fq $'\033' "$work/cached-source"; then exit 1; fi
 printf 'dirty checkout\n' >> "$work/checkouts/sentra-physics/Cargo.toml"
 if printf 'y\n1.2.3\n' | "${cmd[@]}" get physics --from source; then exit 1; fi
 grep -Fq 'dirty checkout' "$work/checkouts/sentra-physics/Cargo.toml"

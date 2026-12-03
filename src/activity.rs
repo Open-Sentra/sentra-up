@@ -5,9 +5,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     cell::RefCell,
-    env, fs,
+    env,
+    ffi::OsString,
+    fs,
     os::unix::fs::{DirBuilderExt, MetadataExt},
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -60,6 +62,7 @@ pub struct Summary {
     pub inputs: Value,
 }
 
+#[cfg(not(target_os = "macos"))]
 fn process_key(pid: u32) -> Option<String> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let start = stat.rsplit_once(") ")?.1.split_whitespace().nth(19)?;
@@ -70,22 +73,69 @@ fn process_key(pid: u32) -> Option<String> {
             .trim()
     ))
 }
-pub(crate) fn state_directory() -> Result<std::path::PathBuf> {
-    // Privileged invocations must never follow an operator-controlled state path.
-    let root = if unsafe { libc::geteuid() } == 0 {
-        std::path::PathBuf::from("/root/.local/state")
-    } else {
-        env::var_os("XDG_STATE_HOME")
-            .map(std::path::PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| {
-                env::var_os("HOME")
-                    .map(std::path::PathBuf::from)
-                    .filter(|p| p.is_absolute())
-                    .map(|p| p.join(".local/state"))
-            })
-            .context("Could not locate the user state directory for history.")?
+#[cfg(target_os = "macos")]
+fn process_key(pid: u32) -> Option<String> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    // libproc initializes the structure only on a full-length return.
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid.try_into().ok()?,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
     };
+    if n != size {
+        return None;
+    }
+    let info = unsafe { info.assume_init() };
+    Some(format!(
+        "{}:{}",
+        info.pbi_start_tvsec, info.pbi_start_tvusec
+    ))
+}
+
+fn owner_gone(pid: u32, recorded: Option<&str>) -> bool {
+    let Ok(native_pid) = i32::try_from(pid) else {
+        return true;
+    };
+    if native_pid <= 0 {
+        return true;
+    }
+    if let (Some(recorded), Some(current)) = (recorded, process_key(pid)) {
+        return recorded != current;
+    }
+    // Old journals may lack a start time. Only reap those rows if the PID
+    // is gone. A running process can also be inaccessible to the caller.
+    unsafe {
+        libc::kill(native_pid, 0) == -1
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    }
+}
+fn state_root(uid: libc::uid_t, var: impl Fn(&'static str) -> Option<OsString>) -> Result<PathBuf> {
+    // Privileged invocations must never follow an operator-controlled state path.
+    if uid == 0 {
+        return Ok(PathBuf::from(if cfg!(target_os = "macos") {
+            "/private/var/root/Library/Application Support"
+        } else {
+            "/root/.local/state"
+        }));
+    }
+    let absolute = |key| var(key).map(PathBuf::from).filter(|p| p.is_absolute());
+    absolute("XDG_STATE_HOME")
+        .or_else(|| absolute("HOME").map(|p| p.join(".local/state")))
+        .context("Could not locate the user state directory for history.")
+}
+pub(crate) fn state_directory() -> Result<PathBuf> {
+    let uid = unsafe { libc::geteuid() };
+    let root = state_root(uid, env::var_os)?;
+    if cfg!(target_os = "macos") && uid == 0 {
+        for ancestor in root.ancestors() {
+            crate::host::trusted(Path::new("/"), ancestor)?;
+        }
+    }
     let dir = root.join("sentra-up");
     fs::DirBuilder::new()
         .recursive(true)
@@ -93,7 +143,7 @@ pub(crate) fn state_directory() -> Result<std::path::PathBuf> {
         .create(&dir)?;
     let meta = fs::symlink_metadata(&dir)?;
     ensure!(
-        meta.is_dir() && meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o077 == 0,
+        meta.is_dir() && meta.uid() == uid && meta.mode() & 0o077 == 0,
         "Only the current user may access the history directory: {}",
         dir.display()
     );
@@ -123,21 +173,19 @@ impl Journal {
         let stale = {
             let mut stmt = db.prepare(
                 "SELECT id,pid,process_key FROM operations
-                 WHERE status='running' AND process_key IS NOT NULL",
+                 WHERE status='running'",
             )?;
             let rows = stmt.query_map([], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, u32>(1)?,
-                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(2)?,
                 ))
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
         for (id, pid, key) in stale {
-            if process_key(pid).as_deref() != Some(&key)
-                && !matches!(fs::metadata(format!("/proc/{pid}/stat")),Err(e) if e.kind()==std::io::ErrorKind::PermissionDenied)
-            {
+            if owner_gone(pid, key.as_deref()) {
                 // Re-check inside the transaction before recording an interrupted owner.
                 let tx = db.transaction()?;
                 let updated=tx.execute(
@@ -425,4 +473,41 @@ pub fn detail(db: &Journal, id: i64) -> Result<Value> {
     Ok(
         json!({"operation":op,"events":db.events(&Filter{operation:Some(id),..Default::default()},true)?}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn root_history_ignores_environment() {
+        let root = state_root(0, |key| panic!("root must not read {key}")).unwrap();
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            root,
+            Path::new("/private/var/root/Library/Application Support")
+        );
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(root, Path::new("/root/.local/state"));
+    }
+
+    #[test]
+    fn user_history_keeps_existing_paths() {
+        let resolve = |xdg: &str, home: &str| {
+            state_root(501, |key| match key {
+                "XDG_STATE_HOME" => Some(xdg.into()),
+                "HOME" => Some(home.into()),
+                _ => None,
+            })
+        };
+        assert_eq!(
+            resolve("/state", "/home/user").unwrap(),
+            Path::new("/state")
+        );
+        assert_eq!(
+            resolve("relative", "/home/user").unwrap(),
+            Path::new("/home/user/.local/state")
+        );
+        assert!(resolve("relative", "relative").is_err());
+    }
 }

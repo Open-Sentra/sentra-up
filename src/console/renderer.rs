@@ -94,7 +94,9 @@ pub fn opening(t: Terminal, root: &Path, available: Option<&crate::update::Relea
     println!();
     section(t, "GET ENGINES");
     let choices = ["[1] Download a GitHub release", "[2] Build from source"];
-    if t.width >= 70 {
+    if !cfg!(target_os = "linux") {
+        println!("{}", choices[0]);
+    } else if t.width >= 70 {
         println!("{}     {}", choices[0], choices[1]);
     } else {
         for item in choices {

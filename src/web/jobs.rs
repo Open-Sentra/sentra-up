@@ -1,7 +1,7 @@
 use super::{actions::Form, Paths};
 use crate::console;
 use anyhow::{bail, ensure, Context, Result};
-use serde::Serialize;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
     env, fs,
     io::{self, BufRead, BufReader, Read, Write},
@@ -23,10 +23,40 @@ const PROMPT_SOCKET: &str = "_SENTRA_UP_GET_PROMPT";
 pub(crate) fn is_web_get() -> bool {
     env::var_os(PROMPT_SOCKET).is_some()
 }
+#[derive(Clone, Default, Deserialize, Serialize)]
+struct SourceProgress {
+    label: String,
+    active: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum SocketMessage {
+    Prompt(String), // Original protocol: a JSON string, answered by a JSON string.
+    Phase { source_progress: SourceProgress },
+}
+
 pub(crate) fn ask(text: &str) -> Result<Option<String>> {
+    request(&SocketMessage::Prompt(text.into())).map(Some)
+}
+
+pub(crate) fn source_progress(label: &str, active: bool) -> Result<()> {
+    request(&SocketMessage::Phase {
+        source_progress: SourceProgress {
+            label: label.into(),
+            active,
+        },
+    })
+}
+
+fn request<T: DeserializeOwned>(message: &SocketMessage) -> Result<T> {
     let mut stream =
         UnixStream::connect(env::var_os(PROMPT_SOCKET).context("Web session closed")?)?;
-    writeln!(stream, "{}", serde_json::to_string(text)?)?;
+    if matches!(message, SocketMessage::Phase { .. }) {
+        // Only a prompt should wait indefinitely for a human reply.
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    }
+    writeln!(stream, "{}", serde_json::to_string(message)?)?;
     let mut line = String::new();
     if BufReader::new(stream)
         .take(32 * 1024)
@@ -35,7 +65,7 @@ pub(crate) fn ask(text: &str) -> Result<Option<String>> {
     {
         bail!("Web operation cancelled.");
     }
-    Ok(Some(serde_json::from_str(&line)?))
+    Ok(serde_json::from_str(&line)?)
 }
 
 #[derive(Clone, Serialize)]
@@ -51,6 +81,15 @@ pub(super) struct Report {
     log: String,
     truncated: bool,
     prompt: Option<Prompt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_progress: Option<SourceProgress>,
+}
+impl Report {
+    fn pause_source_progress(&mut self) {
+        if let Some(phase) = &mut self.source_progress {
+            phase.active = false;
+        }
+    }
 }
 #[derive(Default)]
 struct Active {
@@ -60,6 +99,14 @@ struct Active {
     cancelled: bool,
     count: u64,
     operation: Option<crate::activity::Operation>,
+}
+impl Active {
+    fn cancel(&mut self) {
+        self.cancelled = true;
+        self.reply = None;
+        self.report.prompt = None;
+        self.report.pause_source_progress();
+    }
 }
 #[derive(Default)]
 pub(super) struct Jobs {
@@ -91,6 +138,7 @@ impl Jobs {
             let _ = worker.join();
         }
         let (args, cmd) = form.command()?;
+        cmd.check_host()?;
         let admin = console::elevated(&cmd);
         let operation = db.begin("web", user, &cmd)?;
         if admin {
@@ -113,6 +161,7 @@ impl Jobs {
             let prompts = if matches!(
                 form.operation.as_str(),
                 "get"
+                    | "build"
                     | "configure"
                     | "configure-set"
                     | "offline-create"
@@ -156,6 +205,15 @@ impl Jobs {
                 report: Report {
                     id,
                     operation: form.operation,
+                    source_progress: matches!(
+                        &cmd,
+                        crate::Cmd::Build { .. }
+                            | crate::Cmd::Get {
+                                from: Some(crate::acquire::Source::Source),
+                                ..
+                            }
+                    )
+                    .then(SourceProgress::default),
                     status: "running".into(),
                     ..Default::default()
                 },
@@ -172,6 +230,7 @@ impl Jobs {
             let mut a = data.lock().unwrap();
             a.report.prompt = None;
             a.reply = None;
+            a.report.pause_source_progress();
             a.report.status = match outcome {
                 Ok(true) if !a.cancelled => "done",
                 _ if a.cancelled => "cancelled",
@@ -212,9 +271,7 @@ impl Jobs {
         if let Some(op) = &a.operation {
             op.event("user", "cancel", "Cancellation requested.");
         }
-        a.cancelled = true;
-        a.reply = None;
-        a.report.prompt = None;
+        a.cancel();
         Ok(())
     }
     pub fn shutdown(&mut self) {
@@ -229,8 +286,7 @@ impl Jobs {
                     );
                 }
             }
-            a.cancelled = true;
-            a.reply = None;
+            a.cancel();
         }
         if let Some(worker) = self.worker.take() {
             // A transaction already handed to polkit/systemd can outlive the panel.
@@ -265,6 +321,43 @@ fn drain(logs: &mut UnixStream, data: &Mutex<Active>) -> io::Result<()> {
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
             Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+fn receive(mut stream: UnixStream, data: &Mutex<Active>) -> Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(1)))?;
+    let mut line = String::new();
+    BufReader::new(&stream).take(8192).read_line(&mut line)?;
+    let message = serde_json::from_str(&line)?;
+    let mut a = data.lock().unwrap();
+    if a.cancelled {
+        return Ok(());
+    }
+    match message {
+        SocketMessage::Prompt(prompt) => {
+            if let Some(op) = &a.operation {
+                op.event("system", "prompt", &prompt);
+            }
+            a.report.pause_source_progress();
+            a.count += 1;
+            a.report.prompt = Some(Prompt {
+                number: a.count,
+                text: prompt,
+            });
+            a.reply = Some(stream);
+        }
+        SocketMessage::Phase { source_progress } => {
+            ensure!(
+                matches!(a.report.operation.as_str(), "get" | "build"),
+                "Unexpected source progress."
+            );
+            a.report.source_progress = Some(source_progress);
+            drop(a);
+            // The child can exit immediately after its final label. Acknowledge
+            // only once the report is updated, without holding the job lock.
+            writeln!(stream, "null")?;
         }
     }
     Ok(())
@@ -312,20 +405,7 @@ fn watch(
             }
             if !data.lock().unwrap().cancelled {
                 if let Some((stream, _)) = listener.and_then(|socket| socket.accept().ok()) {
-                    stream.set_read_timeout(Some(Duration::from_secs(1)))?;
-                    let mut line = String::new();
-                    BufReader::new(&stream).take(8192).read_line(&mut line)?;
-                    let prompt: String = serde_json::from_str(&line)?;
-                    let mut a = data.lock().unwrap();
-                    if let Some(op) = &a.operation {
-                        op.event("system", "prompt", &prompt);
-                    }
-                    a.count += 1;
-                    a.report.prompt = Some(Prompt {
-                        number: a.count,
-                        text: prompt,
-                    });
-                    a.reply = Some(stream);
+                    receive(stream, data)?;
                 }
             }
             thread::sleep(Duration::from_millis(35));
@@ -338,4 +418,66 @@ fn watch(
         let _ = child.wait();
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn send(jobs: &Jobs, line: &str) -> Result<BufReader<UnixStream>> {
+        let (mut client, server) = UnixStream::pair()?;
+        client.set_read_timeout(Some(Duration::from_secs(1)))?;
+        writeln!(client, "{line}")?;
+        receive(server, &jobs.active)?;
+        Ok(BufReader::new(client))
+    }
+
+    #[test]
+    fn phases_and_plain_prompts_share_the_socket() -> Result<()> {
+        let jobs = Jobs::default();
+        jobs.active.lock().unwrap().report.operation = "get".into();
+        let phase = r#"{"source_progress":{"label":"Preparing TAP","active":true}}"#;
+        let mut response = String::new();
+        send(&jobs, phase)?.read_line(&mut response)?;
+        assert_eq!(response, "null\n");
+        let report = jobs.report();
+        assert!(report.prompt.is_none() && report.log.is_empty());
+        let progress = report.source_progress.unwrap();
+        assert!(progress.active);
+        assert_eq!(progress.label, "Preparing TAP");
+
+        let mut client = send(&jobs, r#""Install under /my target? [y/N]""#)?;
+        let report = jobs.report();
+        assert!(!report.source_progress.unwrap().active);
+        let question = report.prompt.unwrap();
+        assert_eq!(question.number, 1);
+        assert_eq!(question.text, "Install under /my target? [y/N]");
+        jobs.answer(report.id, question.number, "y")?;
+        response.clear();
+        client.read_line(&mut response)?;
+        assert_eq!(response, "\"y\"\n");
+
+        let done = r#"{"source_progress":{"label":"TAP installed","active":false}}"#;
+        response.clear();
+        send(&jobs, done)?.read_line(&mut response)?;
+        assert_eq!(response, "null\n");
+        let progress = jobs.report().source_progress.unwrap();
+        assert!(!progress.active);
+        assert_eq!(progress.label, "TAP installed");
+        Ok(())
+    }
+
+    #[test]
+    fn cancellation_drops_pending_and_late_messages() -> Result<()> {
+        let jobs = Jobs::default();
+        jobs.active.lock().unwrap().report.status = "running".into();
+        let mut pending = send(&jobs, r#""Build now?""#)?;
+        jobs.cancel(jobs.report().id)?;
+        assert_eq!(pending.read_line(&mut String::new())?, 0);
+        let late = r#"{"source_progress":{"label":"Preparing TAP","active":true}}"#;
+        assert_eq!(send(&jobs, late)?.read_line(&mut String::new())?, 0);
+        let report = jobs.report();
+        assert!(report.prompt.is_none() && report.source_progress.is_none());
+        Ok(())
+    }
 }
