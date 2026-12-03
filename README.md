@@ -8,7 +8,7 @@
 
 Use Sentra Up on Linux or macOS to inspect engines and prepare packages. Linux hosts can also build engines from source and run them as systemd services.
 
-[Installation](#install-sentra-up) · [Console](#interactive-console) · [Choosing a package](#choose-an-engine-package) · [VS Code](#vs-code) · [Zed](#zed) · [Web panel](#web-panel) · [Manager walkthrough](#install-manager) · [Engine management](#manage-all-four-engines) · [Troubleshooting](#troubleshooting)
+[Installation](#install-sentra-up) · [Console](#interactive-console) · [Choosing a package](#choose-an-engine-package) · [VS Code](#vs-code) · [Zed](#zed) · [Web panel](#web-panel) · [Manager walkthrough](#install-manager) · [Engine management](#manage-engines) · [Troubleshooting](#troubleshooting)
 
 ## Install Sentra Up
 
@@ -118,7 +118,7 @@ If that checkout already has `.zed/tasks.json`, the installer leaves it untouche
 | Engine source code or repository access | `get physics --from source` in the console | Uses the local Physics repository or clones it, then asks for approval to build. |
 | A previously prepared package directory | Select **Packages → Verify** in the web panel or run `sentra-up verify` with the directory path. | Checks the files against the inventory. You can install from the same directory. |
 
-At the welcome prompt, `1` selects releases for all four engines and `2` selects source repositories. Press Enter to skip the menu and enter a command for one engine. If a matching release asset is unavailable, `get` offers a source build. To use a private repository, sign in with an authorized account using `gh auth login`.
+At the welcome prompt, `1` selects releases for all engines and `2` selects source repositories. Press Enter to skip the menu and enter a command for one engine. If a matching release asset is unavailable, `get` offers a source build. To use a private repository, sign in with an authorized account using `gh auth login`.
 
 `get` prints the prepared package paths and asks **“Install the prepared packages?”**. Press Enter to keep the packages for later. If you proceed, enter a configuration file path for each engine or press Enter and provide the required configuration on the target host before startup.
 
@@ -212,9 +212,24 @@ curl --fail --show-error --unix-socket /run/sentra-manager-cli/manager.sock http
 
 Once the readiness check succeeds, run `sudo sentra-up enable control-plane` if Manager should start at boot.
 
-## Manage all four engines
+## Sentra Web in Docker
 
-From the directory containing your checkouts, prepare one native package per engine. If you already built all four, the controller can use those packages directly. Run the preview as your normal account.
+The `web` component comes from `Open-Sentra/sentra-web`. Its package carries the Linux application image, PostgreSQL 16 and Redis 7 for the selected architecture. The systemd unit controls Docker Compose. Nginx, PHP-FPM, the collector, scheduled maintenance and both stores run in containers. The HTTP reader listens on `127.0.0.1:8095`. Only the collector mounts the Manager Unix socket directory and joins its group.
+
+```bash
+pkg=$(sentra-up prepare web --from source --version 0.1.0 | jq -r .path)
+sentra-up verify "$pkg"
+sudo sentra-up install "$pkg"
+sudo sentra-up start web
+sudo sentra-up status web
+curl -fsS http://127.0.0.1:8095/api/v1/visibility
+```
+
+The installer uses the operator UID and tenant from the existing local Manager profile. For a standalone installation pass a two-line `--config` with `WEB_UID` and `WEB_TENANT`. A published `sentra-up-web-linux-<arch>.tar.gz` can be prepared with `--from release`; the source build requires Docker Engine and Compose on Linux. The archive includes the images for disconnected installations. Once installed, `start all` starts Web last and `stop all` stops it first. `sudo sentra-up enable web` enables startup at boot. Existing four-engine release sets remain usable. Before switching a host-based Web installation, follow the database adoption steps in the Web repository. [Sentra Web](https://github.com/Open-Sentra/sentra-web)
+
+## Manage engines
+
+From the directory containing your checkouts, prepare a package for each engine you want to install. The controller can use existing verified packages. Run the preview as your normal account.
 
 ```bash
 sentra-up configure plan
@@ -235,14 +250,14 @@ On an unconfigured host, **start all** finds the default-route interface and IPv
 
 The host needs systemd, Docker Engine with Docker Compose v2, nftables, iproute2, curl, redis-server and redis-cli. Physics requires at least 10 GiB and 15% free on its data filesystem. The first run needs access to the pinned Docker images or a populated local image cache. On a fresh host, default loopback ports are 19092 (engine Kafka), 19093 (authenticated Kafka), 19094 (KRaft controller), 15432 (PostgreSQL), 16379 (Sentra Redis) and 8080 (Kafka UI). The preview selects another set if needed. Sentra Up records the selection across restarts.
 
-Use `configure apply` to provision infrastructure and configuration without starting the engines. Use `configure start` to provision and check all four engines. Each accepts `--package PATH` multiple times, `--interface`, `--tenant` and `--uid`. Automation can supply complete choices and explicitly approve them. This example selects an existing public key.
+Use `configure apply` to provision infrastructure and configuration without starting the engines. Use `configure start` to provision and check the selected engines. Each accepts `--package PATH` multiple times, `--interface`, `--tenant` and `--uid`. Automation can supply complete choices and explicitly approve them. This example selects an existing public key.
 
 ```bash
 sentra-up configure start --interface enp1s0 --tenant site-a \
   --socb-public-key /srv/site-keys/context-signer.json --yes
 ```
 
-To switch engine builds, run `sentra-up configure start` and select the prepared package for each engine. Sentra Up checks all four selections against the installed file inventories before stopping any engine. It stops engines whose release ID changes, replaces their verified files, and starts the stack with the selected builds. `configure apply` performs the same installation and leaves upgraded engines stopped. If interrupted, rerun the command with the same selections. Locally edited package files and conflicting configuration files are reported before replacement. The previous workspace copies are optional.
+To switch engine builds, run `sentra-up configure start` and select the prepared package for each engine. Sentra Up checks the selections against the installed file inventories before stopping any engine. It stops engines whose release ID changes, replaces their verified files, and starts the stack with the selected builds. `configure apply` performs the same installation and leaves upgraded engines stopped. If interrupted, rerun the command with the same selections. Locally edited package files and conflicting configuration files are reported before replacement. The previous workspace copies are optional.
 
 The managed profile lives in `/etc/sentra-up/shared-host.json`. Repeating the same configuration reuses credentials, key material and data. A differing configuration file reports a conflict. The generated private signing key is stored at `/var/lib/sentra-up/shared-host/socb-signing-key.pk8` with mode 0600. Back it up with the installation's secrets. To inspect infrastructure, use `systemctl status sentra-up-infra.service` and `sudo docker compose -f /etc/sentra-up/compose.yaml ps`.
 
@@ -257,7 +272,7 @@ For a manually provisioned appliance, TAP and Physics use the loopback policy fr
 
 ![Startup order is Manager, Physics, TAP and Cartograph. Physics depends on its Redis unit. The Cartograph target includes serve, ingest and worker services.](docs/images/service-order.svg)
 
-After configuring and installing all four engines, run these commands in a Linux terminal.
+After configuring and installing the engines, run these commands in a Linux terminal.
 
 ```bash
 sudo sentra-up start all
@@ -278,7 +293,7 @@ In `status all`, check the Cartograph target and all three services. With the de
 
 | Operator task | Terminal command | Web panel or VS Code |
 | --- | --- | --- |
-| Preview all four engine changes | `sentra-up configure plan --json` | **Preview Engine Changes** |
+| Preview engine changes | `sentra-up configure plan --json` | **Preview Engine Changes** |
 | Diagnose a host | `sentra-up doctor` or `sentra-up doctor --admin --json` | **Run Health Checks** on the web or **Run Engine Health Checks** in VS Code |
 | Read logs for operation 42 | `sentra-up logs --operation 42` | Expand the operation on the web or use its VS Code context menu |
 | Save a working set | `sentra-up release-set --output ready-set.json` | **Save a Verified Release Set** |
@@ -286,17 +301,17 @@ In `status all`, check the Cartograph target and all three services. With the de
 
 Doctor checks the configured capture NIC, TAP rule files, Kafka UI's broker connection, authenticated Kafka metadata, PostgreSQL and readiness for Manager, Physics, TAP and the three Cartograph roles. The JSON report includes `healthy` and a status, observation and next step for each check. Use `--admin` for service-account probes. Logs are the most recent 200 visible system journal messages from the affected units during the operation's time interval. Other activity in the same unit and interval can appear. Use `logs --operation 42 --admin` as the account that started the operation to authorize journal access.
 
-After a successful shared-host readiness check, Sentra Up records the four package IDs, versions, record SHA-256 values and architecture in `/etc/sentra-up/last-ready-set.json`. On a host upgraded from an earlier controller, run **Prepare and Start All** once to capture the package identities. Copy the exported JSON and its four verified package directories into the destination workspace (`sentra-up-output/releases/` for the packages). Use `configure plan --set ready-set.json` to preview. Each package record pins the individual artifact checksums. Exported sets contain no tenant credentials or signing keys.
+After a successful shared-host readiness check, Sentra Up records the selected package IDs, versions, record SHA-256 values and architecture in `/etc/sentra-up/last-ready-set.json`. On a host upgraded from an earlier controller, run **Prepare and Start All** once to capture the package identities. Copy the exported JSON and the verified package directories it lists into the destination workspace (`sentra-up-output/releases/` for the packages). Use `configure plan --set ready-set.json` to preview. Each package record pins the individual artifact checksums. Exported sets contain no tenant credentials or signing keys.
 
 ### Install a disconnected host
 
-On a connected machine of the target architecture, keep the four self-contained packages from the verified set in the workspace. Older packages that depend on a source checkout for configuration templates need a fresh build. The following command uses the system Docker engine, pulls any missing pinned images, downloads and verifies the ICU and JSON extensions for the Physics DuckDB 1.2.2 runtime, then prints the SHA-256 of the completed archive. Select a new output filename for each export.
+On a connected machine of the target architecture, keep the self-contained packages from the verified set in the workspace. Older packages that depend on a source checkout for configuration templates need a fresh build. The following command uses the system Docker engine, pulls any missing pinned images, downloads and verifies the ICU and JSON extensions for the Physics DuckDB 1.2.2 runtime, then prints the SHA-256 of the completed archive. Select a new output filename for each export.
 
 ```bash
 sentra-up offline create --set ready-set.json --output sentra-offline.tar
 ```
 
-Transfer the tar archive and deliver its expected checksum through a trusted channel. The kit carries the matching controller (including the VSIX), all four engine packages, the matching DuckDB extensions, and the Kafka, Kafka UI and PostgreSQL/pgvector images. Prepare a same-architecture Linux host with systemd, Docker Engine with Compose, Redis, nftables, iproute2 and curl. Reserve disk space for the archive, temporary extraction and Docker's image store. Run the following from the target workspace, as the operator.
+Transfer the tar archive and deliver its expected checksum through a trusted channel. The kit carries the matching controller (including the VSIX), the selected engine packages, the matching DuckDB extensions, and the Kafka, Kafka UI and PostgreSQL/pgvector images. Prepare a same-architecture Linux host with systemd, Docker Engine with Compose, Redis, nftables, iproute2 and curl. Reserve disk space for the archive, temporary extraction and Docker's image store. Run the following from the target workspace, as the operator.
 
 ```bash
 read -rp 'Trusted kit SHA-256: ' kit_sha

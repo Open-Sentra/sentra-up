@@ -310,6 +310,7 @@ fn install_config(root: &Path, e: &Engine, content: &[u8]) -> Result<()> {
             "control-plane" => "sentra-manager",
             "physics" => "sentra-physics",
             "cartograph" => "sentra-cartograph",
+            "web" => "root",
             _ => "sentra-tap",
         };
         let id = Command::new("/usr/bin/id").args(["-g", account]).output()?;
@@ -318,7 +319,11 @@ fn install_config(root: &Path, e: &Engine, content: &[u8]) -> Result<()> {
         std::os::unix::fs::fchown(tmp.as_file(), None, Some(gid))?;
     }
     tmp.as_file()
-        .set_permissions(fs::Permissions::from_mode(0o640))?;
+        .set_permissions(fs::Permissions::from_mode(if e.docker() {
+            0o644
+        } else {
+            0o640
+        }))?;
     tmp.persist_noclobber(dst)?;
     Ok(())
 }
@@ -371,8 +376,18 @@ pub fn install(p: &Path, root: &Path, config: Option<&Path>) -> Result<()> {
     let pkg = package::snapshot(p, tmp.path())?;
     let v = package::verify(&pkg)?;
     let plan = prepare_engine(&root, &pkg, &v, None)?;
-    let config = config.map(fs::read).transpose()?;
+    let mut config = config.map(fs::read).transpose()?;
+    if v.engine.docker()
+        && config.is_none()
+        && live(&root)
+        && !destination(&root, v.engine.prerequisites[0])?.try_exists()?
+    {
+        config = crate::configure::installed_web_config()?;
+    }
     if let Some(data) = &config {
+        if v.engine.docker() {
+            crate::configure::validate_web_env(data)?;
+        }
         let dst = destination(&root, v.engine.prerequisites[0])?;
         if dst.try_exists()? {
             ensure!(
@@ -413,7 +428,7 @@ pub(crate) fn prepare_engine(
     let e = v.engine;
     if live(root) {
         ensure!(
-            package::architecture(&pkg.join(&v.binary_path))? == env::consts::ARCH,
+            v.architecture(pkg)? == env::consts::ARCH,
             "Engine package architecture does not match this host"
         );
     }

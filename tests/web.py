@@ -135,7 +135,7 @@ def exercise(cli, lab, live):
         panel.call("login", {"username": "operator", "password": "incorrect"}, 401)
         panel.login()
         state = panel.call("state")
-        assert len(state["engines"]) == 4 and all(e["local"] for e in state["engines"])
+        assert len(state["engines"]) == 5 and all(e["local"] for e in state["engines"])
         panel.call("job", {"operation": "plan"}, 403, {"Origin": "http://localhost.invalid"})
         panel.call("job", {"operation": "unknown"}, 400)
         panel.call("state", status=403, headers={"Host": "localhost.invalid"})
@@ -146,8 +146,8 @@ def exercise(cli, lab, live):
         overview = panel.call("overview")
         assert overview["metrics"]["memory"]["total"] > 0 and overview["metrics"]["uptime"] > 0
         units = overview["services"]["units"]
-        assert sum(row["primary"] for row in units) == 4
-        assert {u["unit"] for u in units} >= {"sentra-up.socket", "sentra-redis.service"}
+        assert sum(row["primary"] for row in units) == 5
+        assert {u["unit"] for u in units} >= {"sentra-up.socket", "sentra-redis.service", "sentra-web.service"}
         assert len(state["inventory"]) >= 4
         assert next(g["group"] for g in state["guides"] if g["id"] == "configure") == "Service"
         panel.start("configure-plan")

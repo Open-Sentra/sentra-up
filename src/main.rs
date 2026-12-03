@@ -243,7 +243,7 @@ enum Cmd {
     },
     /// Server entry point for sentra-up.service
     Serve,
-    /// Start an installed component or all four
+    /// Start an installed component or all selected engines
     Start {
         #[arg(default_value = "all")]
         component: String,
@@ -500,6 +500,9 @@ fn execute(cli: &Cli) -> Result<()> {
             let mut plans = Vec::new();
             for engine in selection(component)? {
                 let mut plan = serde_json::to_value(engine)?;
+                if engine.docker() {
+                    plan["runtime"] = "docker-compose".into();
+                }
                 plan["package_assets"] =
                     serde_json::to_value(catalog::package_assets(engine).collect::<Vec<_>>())?;
                 plans.push(plan);
@@ -628,7 +631,27 @@ fn execute(cli: &Cli) -> Result<()> {
             // Keep the package in use for the lifetime of the foreground engine.
             rustix::io::fcntl_setfd(&lock, rustix::io::FdFlags::empty())?;
             activity::delegated();
-            return Err(Command::new(p.join(v.binary_path)).args(args).exec().into());
+            let mut command = Command::new(p.join(&v.binary_path));
+            if v.engine.docker() {
+                let root = p.canonicalize()?;
+                command.env(
+                    "WEB_BUNDLE_DIR",
+                    root.join(v.engine.project).join("target/sentra-web"),
+                );
+                if env::var_os("WEB_STATE_DIR").is_none() {
+                    let state = env::var_os("XDG_STATE_HOME")
+                        .map(PathBuf::from)
+                        .or_else(|| {
+                            env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state"))
+                        })
+                        .context("Set WEB_STATE_DIR")?;
+                    command.env("WEB_STATE_DIR", state.join("sentra-web"));
+                }
+                if args.is_empty() {
+                    command.arg("foreground");
+                }
+            }
+            return Err(command.args(args).exec().into());
         }
     }
     Ok(())

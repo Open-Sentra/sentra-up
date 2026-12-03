@@ -74,10 +74,13 @@ impl ReleaseSet {
         ensure!(
             set.schema == 1
                 && set.architecture == std::env::consts::ARCH
-                && set.engines.len() == catalog::ENGINES.len(),
+                && set.engines.keys().all(|id| catalog::engine(id).is_ok()),
             "Invalid release set or incompatible architecture"
         );
         for engine in catalog::ENGINES {
+            if engine.docker() && !set.engines.contains_key(engine.id) {
+                continue;
+            }
             let p = set
                 .engines
                 .get(engine.id)
@@ -100,7 +103,7 @@ impl ReleaseSet {
         let verified = package::verify(pkg)?;
         ensure!(
             self.engines.get(verified.engine.id) == Some(&pin(pkg, &verified)?)
-                && package::architecture(&pkg.join(&verified.binary_path))? == self.architecture,
+                && verified.architecture(pkg)? == self.architecture,
             "Package differs from the release set: {}",
             pkg.display()
         );
@@ -201,6 +204,40 @@ mod tests {
         set.engines.get_mut("tap").unwrap().release = "../another/package".into();
         write(&file, &set, true)?;
         assert!(ReleaseSet::read(&file).is_err());
+        set.engines.remove("tap");
+        write(&file, &set, true)?;
+        assert!(ReleaseSet::read(&file).is_err());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod docker_profile_tests {
+    use super::*;
+    #[test]
+    fn reads_native_and_compose_sets_and_requires_the_original_engines() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let file = tmp.path().join("profile.json");
+        let mut set = ReleaseSet::new(
+            catalog::ENGINES
+                .iter()
+                .map(|e| {
+                    (
+                        e.id.into(),
+                        Pin {
+                            release: format!("{}-{}", e.id, "a".repeat(32)),
+                            version: "0.1.0".into(),
+                            record_sha256: "b".repeat(64),
+                        },
+                    )
+                })
+                .collect(),
+        );
+        write(&file, &set, false)?;
+        assert_eq!(ReleaseSet::read(&file)?.engines.len(), 5);
+        set.engines.remove("web");
+        write(&file, &set, true)?;
+        assert_eq!(ReleaseSet::read(&file)?.engines.len(), 4);
         set.engines.remove("tap");
         write(&file, &set, true)?;
         assert!(ReleaseSet::read(&file).is_err());

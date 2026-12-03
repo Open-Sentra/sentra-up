@@ -97,7 +97,7 @@ fn fetch_extensions(dir: &Path) -> Result<()> {
 #[derive(clap::Subcommand, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Action {
-    /// Assemble the controller, four locked packages and Docker images
+    /// Assemble the controller, pinned engine packages and Docker images
     Create {
         #[arg(long)]
         set: PathBuf,
@@ -221,7 +221,7 @@ pub fn compose(images: &Images) -> Result<String> {
     }
     Ok(body)
 }
-fn names() -> BTreeSet<String> {
+fn names(with_web: bool) -> BTreeSet<String> {
     [
         "sentra-up",
         "release-set.json",
@@ -238,6 +238,7 @@ fn names() -> BTreeSet<String> {
     .chain(
         catalog::ENGINES
             .iter()
+            .filter(|e| with_web || !e.docker())
             .map(|e| archive::asset_name(e, std::env::consts::ARCH)),
     )
     .collect()
@@ -254,7 +255,10 @@ fn create(cli: &Cli, set_path: &Path, output: &Path) -> Result<()> {
     let parent = out.parent().context("Select an output file")?;
     let scratch = TempDir::new_in(parent)?;
     let dir = scratch.path();
-    for e in catalog::ENGINES {
+    for e in catalog::ENGINES
+        .iter()
+        .filter(|e| set.engines.contains_key(e.id))
+    {
         let pkg = releases.join(&set.engines[e.id].release);
         let snapshot = TempDir::new_in(dir)?;
         let pkg = package::snapshot(&pkg, snapshot.path())?;
@@ -291,7 +295,7 @@ fn create(cli: &Cli, set_path: &Path, output: &Path) -> Result<()> {
             .args(images.values())
             .stdout(File::create_new(&image_archive)?),
     )?;
-    let files = names()
+    let files = names(set.engines.contains_key("web"))
         .into_iter()
         .map(|name| Ok((name.clone(), package::hash(&dir.join(name))?)))
         .collect::<Result<_>>()?;
@@ -308,7 +312,8 @@ fn create(cli: &Cli, set_path: &Path, output: &Path) -> Result<()> {
     let mut tmp = NamedTempFile::new_in(parent)?;
     {
         let mut tar = tar::Builder::new(&mut tmp);
-        for name in std::iter::once("kit.json".into()).chain(names()) {
+        for name in std::iter::once("kit.json".into()).chain(names(set.engines.contains_key("web")))
+        {
             tar.append_path_with_name(dir.join(&name), &name)?;
         }
         tar.finish()?;
@@ -350,7 +355,7 @@ fn unpack(path: &Path, expected: &str, dir: &Path) -> Result<Manifest> {
         inner: file.take(MAX + 1),
         hash: Sha256::new(),
     });
-    let mut need = names();
+    let mut need = names(true);
     need.insert("kit.json".into());
     for entry in tar.entries()?.raw(true) {
         let mut entry = entry?;
@@ -376,6 +381,8 @@ fn unpack(path: &Path, expected: &str, dir: &Path) -> Result<Manifest> {
             "Incomplete kit member"
         );
     }
+    let web_asset = archive::asset_name(catalog::engine("web")?, std::env::consts::ARCH);
+    let with_web = !need.remove(&web_asset);
     ensure!(need.is_empty(), "Missing kit members: {need:?}");
     let mut input = tar.into_inner();
     io::copy(&mut input, &mut io::sink())?;
@@ -387,7 +394,7 @@ fn unpack(path: &Path, expected: &str, dir: &Path) -> Result<Manifest> {
     ensure!(
         manifest.schema == 1
             && manifest.controller == env!("SENTRAUP_VERSION")
-            && manifest.files.keys().cloned().collect::<BTreeSet<_>>() == names(),
+            && manifest.files.keys().cloned().collect::<BTreeSet<_>>() == names(with_web),
         "Use the matching bundled controller and complete kit"
     );
     validate(&manifest.images)?;
@@ -430,8 +437,18 @@ fn install(cli: &Cli, path: &Path, expected: &str) -> Result<()> {
     }
     let set_path = dir.join("release-set.json");
     let set = ReleaseSet::read(&set_path)?;
+    ensure!(
+        manifest.files.contains_key(&archive::asset_name(
+            catalog::engine("web")?,
+            &set.architecture
+        )) == set.engines.contains_key("web"),
+        "Web package and release set disagree"
+    );
     let mut packages = Vec::new();
-    for e in catalog::ENGINES {
+    for e in catalog::ENGINES
+        .iter()
+        .filter(|e| set.engines.contains_key(e.id))
+    {
         let blob = File::open(dir.join(archive::asset_name(e, &set.architecture)))?;
         let pkg = archive::extract(blob, dir, e)?;
         set.verify(&pkg)?;
@@ -439,7 +456,7 @@ fn install(cli: &Cli, path: &Path, expected: &str) -> Result<()> {
     }
     let images = dir.join("images.json");
     release_set::write(&images, &manifest.images, false)?;
-    println!("Verified the kit, controller, image archive and four pinned engine packages.");
+    println!("Verified the kit, controller, image archive and the pinned engine packages.");
     load_images(&dir.join("images.tar"), &manifest.images)?;
     let releases = out.join("releases");
     fs::create_dir_all(&releases)?;
@@ -473,7 +490,7 @@ mod tests {
         let kit = stage.path().join("test.tar");
         let mut tar = tar::Builder::new(File::create_new(&kit)?);
         let mut files = BTreeMap::new();
-        for name in names() {
+        for name in names(true) {
             let path = stage.path().join(&name);
             fs::write(&path, name.as_bytes())?;
             files.insert(name.clone(), package::hash(&path)?);

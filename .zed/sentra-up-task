@@ -6,7 +6,7 @@ shift
 root=$(realpath -e -- "$root")
 
 case "${root##*/}" in
-    sentra-up|sentra-control-plane|sentra-physics|sentra-pyhsics|sentra-tap|sentra-cartograph)
+    sentra-up|sentra-control-plane|sentra-physics|sentra-pyhsics|sentra-tap|sentra-cartograph|sentra-web)
         root=${root%/*}
         ;;
 esac

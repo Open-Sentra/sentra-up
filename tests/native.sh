@@ -7,10 +7,23 @@ export XDG_STATE_HOME="$lab/state"
 trap 'rm -rf -- "$lab"' EXIT
 mkdir "$lab/sources" "$lab/output" "$lab/image" "$lab/prefix"
 "$cli" plan > "$lab/plan"
-for component in control-plane cartograph physics tap; do
+for component in control-plane cartograph physics tap web; do
   row=$(jq -c --arg id "$component" '.[]|select(.id==$id)' "$lab/plan")
   repo="$lab/sources/$(jq -r .repo <<<"$row")"
   bin=$(jq -r .binary <<<"$row")
+  if [[ $component == web ]]; then
+    mkdir -p "$repo/backend/bin"
+    echo '{}' > "$repo/backend/composer.lock"
+    printf '#!/bin/sh\necho fixture\n' > "$repo/backend/bin/stack"
+    cp "$(dirname "$0")/fixture-images.py" "$repo/backend/bin/build-images"
+    chmod 0755 "$repo/backend/bin/"*
+    while read -r asset; do
+      mkdir -p "$(dirname "$repo/$asset")"
+      echo "$asset" > "$repo/$asset"
+    done < <(jq -r '.package_assets[].src|select(startswith("target/")|not)' <<<"$row")
+    (cd "$repo"; git init -q; git add .; git -c user.name=CI -c user.email=test@example.invalid commit -qm fixture)
+    continue
+  fi
   mkdir -p "$repo/src"
   cat > "$repo/Cargo.toml" <<TOML
 [package]
@@ -65,7 +78,7 @@ cmd=("$cli" --source-root "$lab/sources" --output-root "$lab/output")
 CARGO_NET_OFFLINE=true "${cmd[@]}" build all --version 0.1.0 > "$lab/packages" 2> "$lab/build.stderr" || {
   cat "$lab/build.stderr" >&2; exit 1
 }
-test "$(wc -l < "$lab/packages")" -eq 4
+test "$(wc -l < "$lab/packages")" -eq 5
 if [[ -n ${SENTRAUP_FIXTURE_ARCHIVE:-} ]]; then
   fixture=$(awk '/\/tap-[a-f0-9]+$/ {print; exit}' "$lab/packages")
   tar -czf "$SENTRAUP_FIXTURE_ARCHIVE" -C "$(dirname "$fixture")" "$(basename "$fixture")"
@@ -162,7 +175,7 @@ echo keep > "$bulk/releases/notes/file"
 ln -s "$legacy" "$bulk/releases/link"
 remove_all=("$cli" --output-root "$bulk" remove-package all)
 "${remove_all[@]}" --dry-run > "$lab/preview"
-test "$(grep -c '^Would remove prepared package ' "$lab/preview")" -eq 5
+test "$(grep -c '^Would remove prepared package ' "$lab/preview")" -eq 6
 printf 'n\n' | "${remove_all[@]}" | grep -F 'Removal cancelled'
 last="$bulk/releases/$(basename "$tap")"
 touch "$last/unrelated"
@@ -187,7 +200,7 @@ with subprocess.Popen([cli, "--output-root", output, "remove-package", "all"],
     assert proc.returncode != 0 and added.read_text() == "keep"
     added.unlink()
 PY
-"$cli" --output-root "$bulk" packages | jq -e 'length == 5' >/dev/null
+"$cli" --output-root "$bulk" packages | jq -e 'length == 6' >/dev/null
 printf 'y\n' | "${remove_all[@]}" > "$lab/removed"
 test "$(grep -oF '[y/N]' "$lab/removed" | wc -l)" -eq 1
 "$cli" --output-root "$bulk" packages | jq -e 'length == 0' >/dev/null

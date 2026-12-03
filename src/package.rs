@@ -96,18 +96,18 @@ fn commit(root: &Path, e: &Engine) -> Result<(PathBuf, String, String)> {
         "dirty checkout: {}",
         src.display()
     );
-    cmd(&src, "git", &["ls-files", "--error-unmatch", "Cargo.lock"])?;
+    cmd(&src, "git", &["ls-files", "--error-unmatch", e.lockfile()])?;
     let sha = cmd(&src, "git", &["rev-parse", "HEAD"])?;
-    let lock = hash(&src.join("Cargo.lock"))?;
+    let lock = hash(&src.join(e.lockfile()))?;
     ensure!(
-        fs::symlink_metadata(src.join("Cargo.lock"))?.is_file(),
-        "invalid Cargo.lock"
+        fs::symlink_metadata(src.join(e.lockfile()))?.is_file(),
+        "invalid dependency lockfile"
     );
     Ok((src, sha, lock))
 }
 pub fn inspect(root: &Path, e: &Engine) -> Result<Value> {
     let (src, sha, lock) = commit(root, e)?;
-    for a in catalog::package_assets(e) {
+    for a in catalog::package_assets(e).filter(|a| !a.src.starts_with("target/")) {
         ensure!(
             fs::symlink_metadata(src.join(a.src))
                 .with_context(|| a.src)?
@@ -116,11 +116,21 @@ pub fn inspect(root: &Path, e: &Engine) -> Result<Value> {
             a.src
         );
     }
+    if e.docker() {
+        return Ok(
+            json!({"engine":e,"runtime":"docker-compose","source_commit":sha,"composer_lock_sha256":lock,"build_command":web::BUILD}),
+        );
+    }
     Ok(
         json!({"engine":e,"source_commit":sha,"cargo_lock_sha256":lock,"cargo_args":catalog::argv(e)}),
     )
 }
+mod web;
+
 pub fn binary_path(e: &Engine) -> String {
+    if e.docker() {
+        return format!("{}/backend/bin/stack", e.project);
+    }
     format!("{}/target/release/{}", e.project, e.binary)
 }
 pub fn paths(e: &Engine) -> Vec<String> {
@@ -235,12 +245,15 @@ pub fn build(
         ],
     )?;
     ensure!(
-        hash(&checkout.join("Cargo.lock"))? == lock,
+        hash(&checkout.join(e.lockfile()))? == lock,
         "lockfile differs from commit"
     );
-    let args = catalog::argv(e);
     let mut step = vec!["cargo"];
-    step.extend(&args);
+    if e.docker() {
+        step = web::BUILD.to_vec();
+    } else {
+        step.extend(catalog::argv(e));
+    }
     let mut package_paths = paths(e);
     for rel in supplemental(e) {
         if checkout.join(rel).try_exists()? {
@@ -252,10 +265,14 @@ pub fn build(
         .into_iter()
         .map(|p| p.split_once('/').unwrap().1.to_owned())
         .collect();
-    let recipe = json!({"directory":src.file_name().and_then(|s|s.to_str()).context("checkout name")?,"locks":["Cargo.lock"],"steps":[step],"outputs":outputs});
+    let recipe = json!({"directory":src.file_name().and_then(|s|s.to_str()).context("checkout name")?,"locks":[e.lockfile()],"steps":[step],"outputs":outputs});
     let source =
-        json!({"project":e.project,"commit":sha,"locks":{"Cargo.lock":lock},"recipe":recipe});
-    let tools = json!({"cargo":cmd(&checkout,"cargo",&["--version"])?,"rustc":cmd(&checkout,"rustc",&["-Vv"])?,"sentra-up":env!("SENTRAUP_VERSION")});
+        json!({"project":e.project,"commit":sha,"locks":{(e.lockfile()):lock},"recipe":recipe});
+    let tools = if e.docker() {
+        json!({"docker":cmd(&checkout,"docker",&["--version"])?,"sentra-up":env!("SENTRAUP_VERSION"),"platform":std::env::consts::ARCH})
+    } else {
+        json!({"cargo":cmd(&checkout,"cargo",&["--version"])?,"rustc":cmd(&checkout,"rustc",&["-Vv"])?,"sentra-up":env!("SENTRAUP_VERSION")})
+    };
     let plan = json!({"schema_version":1,"profile":e.id,"version":version,"predecessor_manifest_sha256":null,"config_sha256":sum(&serde_json::to_vec(e)?),"sources":[source],"tools":tools});
     let plan_bytes = bytes(&plan)?;
     let plan_id = sum(&plan_bytes);
@@ -294,22 +311,33 @@ pub fn build(
         fs::create_dir_all(target.parent().unwrap())?;
         fs::copy(file, target)?;
     }
-    let target = work.path().join("target");
-    output.run(
-        Command::new("cargo")
-            .args(args)
-            .env("CARGO_TARGET_DIR", &target)
-            .current_dir(&checkout)
-            .stdout(Stdio::from(io::stderr())),
-        true,
-    )?;
-    let binary = pkg.join(binary_path(e));
-    fs::create_dir_all(binary.parent().unwrap())?;
-    fs::copy(target.join("release").join(e.binary), &binary)?;
-    ensure!(
-        architecture(&binary)? == std::env::consts::ARCH,
-        "Native engine build produced a different architecture"
-    );
+    if e.docker() {
+        let images = pkg.join(e.project).join("target/sentra-web");
+        output.run(
+            Command::new(checkout.join(web::BUILD[0]))
+                .arg(images)
+                .arg("--archive")
+                .current_dir(&checkout),
+            true,
+        )?;
+    } else {
+        let target = work.path().join("target");
+        output.run(
+            Command::new("cargo")
+                .args(catalog::argv(e))
+                .env("CARGO_TARGET_DIR", &target)
+                .current_dir(&checkout)
+                .stdout(Stdio::from(io::stderr())),
+            true,
+        )?;
+        let binary = pkg.join(binary_path(e));
+        fs::create_dir_all(binary.parent().unwrap())?;
+        fs::copy(target.join("release").join(e.binary), &binary)?;
+        ensure!(
+            architecture(&binary)? == std::env::consts::ARCH,
+            "Native engine build produced a different architecture"
+        );
+    }
     let artifacts: BTreeMap<_, _> = package_paths
         .into_iter()
         .map(|p| Ok((p.clone(), hash(&pkg.join(p))?)))
@@ -327,6 +355,20 @@ pub struct Verified {
     pub binary_path: String,
     pub files: BTreeSet<String>,
     pub legacy: bool,
+}
+
+impl Verified {
+    pub fn architecture(&self, root: &Path) -> Result<&'static str> {
+        if self.engine.docker() {
+            web::platform(
+                &root
+                    .join(self.engine.project)
+                    .join("target/sentra-web/images.env"),
+            )
+        } else {
+            architecture(&root.join(&self.binary_path))
+        }
+    }
 }
 
 /// Locate an open directory for path-based readers. Perform removal relative
@@ -420,13 +462,22 @@ pub fn verify(p: &Path) -> Result<Verified> {
                 && sources[0]["project"] == e.project
                 && (sources[0]["recipe"]["directory"] == e.repo
                     || sources[0]["recipe"]["directory"] == e.project)
-                && plan["tools"]["cargo"].is_string()
-                && plan["tools"]["rustc"].is_string(),
+                && (if e.docker() {
+                    plan["tools"]["docker"].is_string()
+                        && sources[0]["recipe"]["steps"] == json!([web::BUILD])
+                } else {
+                    plan["tools"]["cargo"].is_string() && plan["tools"]["rustc"].is_string()
+                }),
             "source plan mismatch"
         );
+        ensure!(
+            sources[0]["commit"].as_str().is_some_and(
+                |s| matches!(s.len(), 40 | 64) && s.bytes().all(|c| c.is_ascii_hexdigit())
+            ),
+            "invalid Git commit"
+        );
         for (value, length) in [
-            (&sources[0]["commit"], 40),
-            (&sources[0]["locks"]["Cargo.lock"], 64),
+            (&sources[0]["locks"][e.lockfile()], 64),
             (&plan["config_sha256"], 64),
         ] {
             ensure!(
@@ -456,6 +507,10 @@ pub fn verify(p: &Path) -> Result<Verified> {
     } else {
         let m = read_json(&p.join("manifest.json"))?;
         let e = catalog::engine(m["component"].as_str().context("component")?)?;
+        ensure!(
+            !e.docker(),
+            "Docker packages require a Compose image bundle"
+        );
         let binary = format!("bin/{}", e.binary);
         let ver = m["version"].as_str().context("version")?;
         let sha = m["source_commit"].as_str().context("commit")?;
@@ -512,8 +567,11 @@ pub fn verify(p: &Path) -> Result<Verified> {
         );
         (e, binary, true)
     };
-    if !legacy {
+    if !legacy && !e.docker() {
         architecture(&p.join(&binary))?;
+    }
+    if e.docker() {
+        web::verify_images(&p.join(e.project).join("target/sentra-web"))?;
     }
     ensure!(
         fs::metadata(p.join(&binary))?.permissions().mode() & 0o111 != 0,

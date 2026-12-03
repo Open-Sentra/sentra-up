@@ -31,7 +31,7 @@ pub fn pack(source: &Path, output: &Path) -> Result<PathBuf> {
     let source = package::snapshot(source, scratch.path())?;
     let v = package::verify(&source)?;
     ensure!(!v.legacy, "rebuild this package with service assets");
-    let arch = package::architecture(&source.join(&v.binary_path))?;
+    let arch = v.architecture(&source)?;
     let name = output.join(asset_name(v.engine, arch));
     let mut tmp = NamedTempFile::new_in(&output)?;
     let gzip = GzEncoder::new(&mut tmp, Compression::fast());
@@ -129,7 +129,7 @@ pub fn extract(file: File, scratch: &Path, engine: &Engine) -> Result<PathBuf> {
         "release profile mismatch"
     );
     ensure!(
-        package::architecture(&root.join(v.binary_path))? == std::env::consts::ARCH,
+        v.architecture(&root)? == std::env::consts::ARCH,
         "release architecture mismatch"
     );
     Ok(root)

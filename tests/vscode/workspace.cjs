@@ -23,4 +23,5 @@ test('discover individual checkouts, parents and multi-root workspaces', async t
   assert.equal((await inventory(a)).find(e => e.id === 'physics').source, 'available');
   assert.equal((await inventory(b)).find(e => e.id === 'physics').source, 'available');
   assert.equal((await inventory(a)).find(e => e.id === 'cartograph').source, 'missing');
+  assert.equal((await inventory(a)).find(e => e.id === 'web').dirs[0], 'sentra-web');
 });

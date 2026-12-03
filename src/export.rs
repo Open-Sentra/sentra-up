@@ -47,7 +47,7 @@ pub fn candidate(source: &Path, output: &Path, key_id: &str) -> Result<String> {
     let pkg = package::snapshot(source, scratch.path())?;
     let v = package::verify(&pkg)?;
     ensure!(!v.legacy, "rebuild the engine for native service assets");
-    let arch = package::architecture(&pkg.join(&v.binary_path))?;
+    let arch = v.architecture(&pkg)?;
     let record_file = if pkg.join("release-record.json").is_file() {
         "release-record.json"
     } else {

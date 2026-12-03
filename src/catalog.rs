@@ -156,6 +156,46 @@ const TAP_ASSETS: &[Asset] = &[
     ),
 ];
 
+const WEB_ASSETS: &[Asset] = &[
+    asset!(
+        "backend/deploy/adopt-state",
+        "/usr/share/sentra-web/bin/adopt-state",
+        0o755
+    ),
+    asset!(
+        "backend/deploy/sentra-web.service",
+        "/etc/systemd/system/sentra-web.service"
+    ),
+    asset!("backend/compose.yaml", "/usr/share/sentra-web/compose.yaml"),
+    asset!(
+        "backend/database/init-roles.sh",
+        "/usr/share/sentra-web/database/init-roles.sh",
+        0o755
+    ),
+    asset!(
+        "target/sentra-web/images.env",
+        "/usr/share/sentra-web/images/images.env"
+    ),
+    asset!(
+        "target/sentra-web/images.tar",
+        "/usr/share/sentra-web/images/images.tar"
+    ),
+];
+
+impl Engine {
+    pub fn docker(&self) -> bool {
+        self.id == "web"
+    }
+
+    pub fn lockfile(&self) -> &'static str {
+        if self.docker() {
+            "backend/composer.lock"
+        } else {
+            "Cargo.lock"
+        }
+    }
+}
+
 // Kafka decouples the stream consumers. Start Physics and TAP before waiting for
 // Cartograph ingest to observe partition offsets and send its readiness notification.
 pub static ENGINES: &[Engine] = &[
@@ -231,6 +271,12 @@ pub static ENGINES: &[Engine] = &[
             "/etc/sentra/secrets/cartograph_database_ingest_url",
             "/etc/sentra/secrets/cartograph_database_worker_url",
         ],
+    },
+    Engine {
+        id: "web", repo: "sentra-web", project: "sentra-web", package: "sentra-web",
+        binary: "stack", executable: "/usr/share/sentra-web/bin/stack", unit: "sentra-web.service",
+        assets: WEB_ASSETS, sysusers: "", tmpfiles: "d /var/lib/sentra-web 0700 root root -\n",
+        upstream_tmp: &[], policy_units: &[], prerequisites: &["/etc/sentra-web/host.env", "/usr/bin/docker"],
     },
 ];
 

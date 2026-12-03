@@ -225,8 +225,19 @@ impl Github {
             .assets
             .iter()
             .find(|a| a.name == name)
-            .or_else(|| release.assets.iter().find(|a| a.name == engine.binary))
+            .or_else(|| {
+                release
+                    .assets
+                    .iter()
+                    .find(|a| !engine.docker() && a.name == engine.binary)
+            })
             .with_context(|| {
+                if engine.docker() {
+                    return format!(
+                        "{} {} requires Docker archive {name}",
+                        engine.project, release.tag_name
+                    );
+                }
                 format!(
                     "{} {} contains neither {name} nor {}",
                     engine.project, release.tag_name, engine.binary
@@ -393,6 +404,10 @@ pub fn verify_import(
     let raw = fs::read(file)?;
     let r: Import = serde_json::from_slice(&raw)?;
     let e = catalog::engine(&r.component)?;
+    ensure!(
+        !e.docker(),
+        "Docker releases require a complete image archive"
+    );
     let binary = package::binary_path(e);
     catalog::valid_version(&r.version)?;
     ensure!(

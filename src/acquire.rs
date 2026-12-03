@@ -90,6 +90,7 @@ pub fn prepare(cli: &Cli, engine: &Engine, from: Source, version: Option<&str>) 
 
 pub(crate) fn display_name(engine: &Engine) -> &str {
     match engine.id {
+        "web" => "Sentra Web",
         "tap" => "TAP",
         "physics" => "Physics",
         "control-plane" => "Control Plane",

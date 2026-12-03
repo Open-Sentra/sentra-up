@@ -13,7 +13,7 @@ fn tools() -> Value {
         {"name":"sentra_services","description":"Read Sentra systemd service states on this Linux host.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
         {"name":"sentra_operations","description":"Read recent Sentra Up operations for this user, or one operation by ID.","inputSchema":{"type":"object","properties":{"id":{"type":"integer","minimum":1}},"additionalProperties":false}},
         {"name":"sentra_packages","description":"List prepared Sentra packages in an output directory.","inputSchema":{"type":"object","properties":{"output_root":{"type":"string","description":"Absolute path to sentra-up-output."}},"required":["output_root"],"additionalProperties":false}},
-        {"name":"sentra_plan","description":"Show the static installation plan for a Sentra engine.","inputSchema":{"type":"object","properties":{"engine":{"type":"string","enum":["control-plane","physics","tap","cartograph"]}},"required":["engine"],"additionalProperties":false}}
+        {"name":"sentra_plan","description":"Show the static installation plan for a Sentra engine.","inputSchema":{"type":"object","properties":{"engine":{"type":"string","enum":["control-plane","physics","tap","cartograph","web"]}},"required":["engine"],"additionalProperties":false}}
     ])
 }
 

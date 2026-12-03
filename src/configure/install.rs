@@ -317,6 +317,9 @@ fn http(label: &str, url: &str, account: Option<&str>, socket: Option<&str>) -> 
     Ok(())
 }
 pub(super) fn readiness(s: &Settings) -> Result<()> {
+    if Path::new(render::WEB_CONFIG).is_file() {
+        http("Sentra Web", &super::web_probe_url()?, None, None)?;
+    }
     if s.origin.is_some() {
         http("Manager", "http://127.0.0.1:8090/ready", None, None)?;
     } else {
@@ -453,7 +456,11 @@ pub(super) fn start_installed(s: &Settings) -> Result<()> {
             }
         }
     }
-    if pins.len() == catalog::ENGINES.len() {
+    if catalog::ENGINES
+        .iter()
+        .filter(|e| !e.docker() || Path::new(&host::receipt(e)).exists())
+        .all(|e| pins.contains_key(e.id))
+    {
         release_set::write(
             &host::destination(root, release_set::LAST_READY)?,
             &ReleaseSet::new(pins),
@@ -630,7 +637,7 @@ pub(super) fn apply(cli: &Cli, p: &Preview, options: &Options) -> Result<()> {
     for (name, data) in configs {
         let (mode, gid) = if name.starts_with("/etc/sentra-up/migration") {
             (0o640, migrate)
-        } else if name.starts_with("/etc/sentra-up/") {
+        } else if name == render::WEB_CONFIG || name.starts_with("/etc/sentra-up/") {
             (0o644, 0)
         } else {
             let group = if name.contains("manager") {

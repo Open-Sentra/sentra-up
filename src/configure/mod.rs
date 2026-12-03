@@ -46,7 +46,7 @@ pub struct Options {
     /// Select an exact prepared package (repeat for multiple engines)
     #[arg(long = "package")]
     pub packages: Vec<PathBuf>,
-    /// Pin all four workspace packages to a saved readiness manifest
+    /// Pin all selected workspace packages to a saved readiness manifest
     #[arg(long, conflicts_with = "packages")]
     pub set: Option<PathBuf>,
     /// Verified local Docker image IDs from an imported offline kit
@@ -134,6 +134,41 @@ fn system_state(unit: &str, property: &str) -> String {
 fn input(text: &str, default: &str) -> Result<String> {
     let a = acquire::ask(&format!("{text} [{default}]:"))?.context("Configuration cancelled.")?;
     Ok(if a.is_empty() { default.to_owned() } else { a })
+}
+pub(crate) fn validate_web_env(content: &[u8]) -> Result<()> {
+    let mut fields = std::collections::BTreeSet::new();
+    for line in std::str::from_utf8(content)?.lines() {
+        let (key, value) = line.split_once('=').context("Expected a Web setting")?;
+        let valid = match key {
+            "WEB_UID" => value.parse::<u32>().is_ok_and(|v| v > 0),
+            "WEB_TENANT" => ident(value),
+            "WEB_HTTP_PORT" => value.parse::<u16>().is_ok_and(|v| v >= 1024),
+            _ => false,
+        };
+        ensure!(
+            valid && fields.insert(key),
+            "Invalid or duplicate Web setting {key}"
+        );
+    }
+    ensure!(
+        fields.contains("WEB_UID") && fields.contains("WEB_TENANT"),
+        "Set WEB_UID and WEB_TENANT"
+    );
+    Ok(())
+}
+pub(crate) fn web_probe_url() -> Result<String> {
+    let content = fs::read_to_string(render::WEB_CONFIG)?;
+    let port = content
+        .lines()
+        .find_map(|l| l.strip_prefix("WEB_HTTP_PORT="))
+        .unwrap_or("8095")
+        .parse::<u16>()?;
+    Ok(format!("http://127.0.0.1:{port}/api/v1/visibility"))
+}
+pub(crate) fn installed_web_config() -> Result<Option<Vec<u8>>> {
+    read_settings()?
+        .map(|s| render::web_config(&s).map(String::into_bytes))
+        .transpose()
 }
 fn read_settings() -> Result<Option<Settings>> {
     match fs::read(host::destination(Path::new("/"), SETTINGS)?) {
@@ -411,6 +446,20 @@ fn selection(cli: &Cli, o: &Options) -> Result<Preview> {
         if candidates.iter().any(|p| selected.contains(p)) {
             candidates.retain(|p| selected.contains(p));
         }
+        if e.docker()
+            && (pinned
+                .as_ref()
+                .is_some_and(|set| !set.engines.contains_key(e.id))
+                || (candidates.is_empty()
+                    && Path::new(COMPLETE).exists()
+                    && pinned.is_none()
+                    && release_set::installed(Path::new("/"), e.id)?.is_none()))
+        {
+            continue;
+        }
+        if e.docker() && s.origin.is_some() {
+            blockers.push("Sentra Web requires the local Manager Unix socket profile.".into());
+        }
         if candidates.len() != 1 {
             blockers.push(format!(
                 "{}: {} matching native packages. Select one with --package PATH.",
@@ -433,7 +482,7 @@ fn selection(cli: &Cli, o: &Options) -> Result<Preview> {
                         e.id
                     );
                     ensure!(
-                        package::architecture(&p.join(&v.binary_path))? == std::env::consts::ARCH,
+                        v.architecture(p)? == std::env::consts::ARCH,
                         "Incompatible package architecture for {}",
                         e.id
                     );
@@ -557,7 +606,7 @@ fn selection(cli: &Cli, o: &Options) -> Result<Preview> {
         blockers,
         required_inputs,
         steps: vec![
-            "Verify all four packages against installed files; stop and replace engines selected for upgrade",
+            "Verify all selected packages against installed files; stop and replace engines selected for upgrade",
             "Render Manager, TAP, Physics and Cartograph settings",
             "Protect Sentra endpoints and provision a separate Redis data directory",
             "Start persistent Docker Kafka, Kafka UI and PostgreSQL/pgvector",
@@ -869,12 +918,15 @@ fn start_services() -> Result<()> {
 pub fn start(cli: &Cli) -> Result<()> {
     if Path::new(COMPLETE).exists()
         || (read_settings()?.is_none()
-            && catalog::ENGINES.iter().all(|e| {
-                e.prerequisites.iter().all(|f| match fs::metadata(f) {
-                    Ok(m) => m.is_file(),
-                    Err(e) => e.kind() == std::io::ErrorKind::PermissionDenied,
-                }) && system_state(e.unit, "LoadState") == "loaded"
-            }))
+            && catalog::ENGINES
+                .iter()
+                .filter(|e| !e.docker() || Path::new(e.prerequisites[0]).exists())
+                .all(|e| {
+                    e.prerequisites.iter().all(|f| match fs::metadata(f) {
+                        Ok(m) => m.is_file(),
+                        Err(e) => e.kind() == std::io::ErrorKind::PermissionDenied,
+                    }) && system_state(e.unit, "LoadState") == "loaded"
+                }))
     {
         if unsafe { libc::geteuid() } == 0 {
             if let Some(s) = read_settings()? {

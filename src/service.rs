@@ -93,6 +93,13 @@ fn handle(request: &str) -> Result<String> {
     let op = parts[0];
     action(op)?;
     let mut engines = selection(parts[1])?;
+    // The four-engine profile predates the containerized Web package.
+    if parts[1] == "all" && op != "status" {
+        let web = crate::catalog::engine("web")?;
+        if !Path::new(&host::receipt(web)).try_exists()? {
+            engines.retain(|e| !e.docker());
+        }
+    }
     if matches!(op, "stop" | "disable") {
         engines.reverse();
     }
@@ -126,9 +133,34 @@ fn handle(request: &str) -> Result<String> {
                 ensure!(ok, "{unit}: {state}");
                 result.push_str(&format!("{state}\n"));
             }
+            if e.docker() && managed {
+                let output = std::process::Command::new("/usr/bin/docker")
+                    .args([
+                        "--host",
+                        "unix:///var/run/docker.sock",
+                        "ps",
+                        "--all",
+                        "--filter",
+                        "label=com.docker.compose.project=sentra-web",
+                        "--filter",
+                        "label=com.docker.compose.oneoff=False",
+                        "--format",
+                        "{{.Names}} {{.Status}}",
+                    ])
+                    .output()?;
+                if output.status.success() {
+                    result.push_str(&String::from_utf8_lossy(&output.stdout));
+                }
+            }
             continue;
         }
-        let (ok, details) = query(&[op, e.unit])?;
+        let command = if op == "start" && e.docker() && query(&["is-active", "--quiet", e.unit])?.0
+        {
+            "reload"
+        } else {
+            op
+        };
+        let (ok, details) = query(&[command, e.unit])?;
         ensure!(ok, "{result}{op} {} failed: {details}", e.unit);
         if op == "start" {
             for unit in service_units(e) {

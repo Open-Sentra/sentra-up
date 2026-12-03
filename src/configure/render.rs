@@ -112,6 +112,14 @@ pub(super) fn source_file(
     .with_context(|| format!("Need {rel} from {} commit {sha}", e.project))
 }
 type Files = BTreeMap<String, String>;
+pub(crate) const WEB_CONFIG: &str = "/etc/sentra-web/host.env";
+pub(super) fn web_config(s: &Settings) -> Result<String> {
+    ensure!(
+        s.uid > 0 && super::ident(&s.tenant),
+        "Web requires a valid Manager tenant and operator UID"
+    );
+    Ok(format!("WEB_UID={}\nWEB_TENANT={}\n", s.uid, s.tenant))
+}
 pub(super) const LOCAL_MANAGER: &str = "/etc/sentra/manager-local-cli.toml";
 
 fn add_manager_sources(config: &mut T) -> Result<()> {
@@ -153,6 +161,9 @@ pub(super) fn settings(
 ) -> Result<Files> {
     let s = &p.settings;
     let mut out = Files::new();
+    if pkgs.contains_key("web") {
+        out.insert(WEB_CONFIG.into(), web_config(s)?);
+    }
     let read =
         |id: &str, name: &str| source_file(&pkgs[id], root, catalog::engine(id)?, name, s.uid);
     let doc = |id: &str, name: &str| -> Result<T> { Ok(toml::from_str(&read(id, name)?)?) };

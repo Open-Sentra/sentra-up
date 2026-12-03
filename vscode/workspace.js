@@ -6,7 +6,8 @@ const engines = [
   { id: 'control-plane', name: 'Control Plane', dirs: ['sentra-control-plane'] },
   { id: 'physics', name: 'Physics', dirs: ['sentra-physics', 'sentra-pyhsics'] },
   { id: 'tap', name: 'TAP', dirs: ['sentra-tap'] },
-  { id: 'cartograph', name: 'Cartograph', dirs: ['sentra-cartograph'] }
+  { id: 'cartograph', name: 'Cartograph', dirs: ['sentra-cartograph'] },
+  { id: 'web', name: 'Sentra Web', dirs: ['sentra-web'] }
 ];
 
 async function checkout(dir) {

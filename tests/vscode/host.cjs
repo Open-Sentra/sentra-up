@@ -19,7 +19,7 @@ exports.run = async () => {
   assert.deepEqual(journal.units, []);
   await vscode.commands.executeCommand('sentraUp.preview');
   const preview = JSON.parse(vscode.window.activeTextEditor.document.getText());
-  assert.equal(preview.engines.length, 4);
+  assert.equal(preview.engines.length, 5);
   assert.ok(preview.engines.every(e => typeof e.change === 'string'));
   console.log('Installed Sentra Up extension inspected Physics, previewed the host and read an operation and its journal.');
 };

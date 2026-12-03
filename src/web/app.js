@@ -10,6 +10,7 @@ const names = {
   physics: "Physics",
   tap: "TAP",
   cartograph: "Cartograph",
+  web: "Sentra Web",
   all: "All engines",
 };
 let token = sessionStorage.getItem("sentra.session") || "",

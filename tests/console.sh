@@ -17,6 +17,8 @@ if [[ $1 == repo && $2 == clone ]]; then
 fi
 endpoint=${!#}
 case "$endpoint" in
+  repos/Open-Sentra/sentra-web/releases/latest) cat "$ASSETS/web.json" ;;
+  repos/Open-Sentra/sentra-web/releases/assets/76) cat "$ASSETS/web-asset" ;;
   repos/Open-Sentra/sentra-tap/releases/latest) cat "$ASSETS/tap.json" ;;
   repos/Open-Sentra/sentra-tap/releases/assets/42) cat "$ASSETS/tap-asset" ;;
   repos/Open-Sentra/sentra-physics/releases/latest) cat "$ASSETS/physics.json" ;;
@@ -112,6 +114,11 @@ grep -Fq 'Verified' "$work/welcome-release"
 SENTRAUP_CLIENT=vscode "${cmd[@]}" prepare tap --from release </dev/null |
   jq -e '.artifact_verified and .component=="tap" and (.path|startswith("/"))' >/dev/null
 if "${cmd[@]}" prepare cartograph --from release </dev/null; then exit 1; else test "$?" -eq 3; fi
+web_pkg=$(awk '/\/web-[a-f0-9]+$/ {print; exit}' "$lab/packages")
+web_archive=$("$cli" pack "$web_pkg" --output "$ASSETS")
+cp "$web_archive" "$ASSETS/web-asset"
+meta "$ASSETS/web-asset" "$(basename "$web_archive")" 76 > "$ASSETS/web.json"
+"${cmd[@]}" prepare web --from release | jq -e '.artifact_verified and .component=="web"' >/dev/null
 printf 'get tap --from release --root "%s"\ny\n\nexit\n' "$work/image with space" | PUBLIC_ONLY=yes "${cmd[@]}" > "$work/archive-run"
 test -f "$work/image with space/var/lib/sentra-up/tap.json"
 printf 'y\n\n' | "${cmd[@]}" get physics --from release --root "$work/raw-image"

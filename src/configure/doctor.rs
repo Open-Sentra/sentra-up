@@ -118,6 +118,16 @@ pub fn doctor(admin: bool, as_json: bool) -> Result<()> {
     }
     let mut rows = Vec::new();
     for e in catalog::ENGINES {
+        if e.docker() {
+            if release_set::installed(Path::new("/"), e.id)?.is_none() {
+                continue;
+            }
+            rows.push(check(
+                "Sentra Web HTTP",
+                super::web_probe_url().and_then(|url| http(None, None, &url)),
+                "Inspect the Web Compose containers and sentra-web.service journal.",
+            ));
+        }
         let state = system_state(e.unit, "ActiveState");
         rows.push(check(
             e.unit,
