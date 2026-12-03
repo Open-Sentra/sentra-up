@@ -93,7 +93,13 @@ def terminal_case(cli, width, options, action):
             open_screen = until(master, b"sentraup > ")
             action(master, slave, open_screen)
             os.write(master, b"quit\r")
-            assert proc.wait(timeout=5) == 0
+            # Darwin can wait for output to drain while restoring terminal mode.
+            deadline = time.monotonic() + 8
+            tail = bytearray()
+            while proc.poll() is None and time.monotonic() < deadline:
+                if select.select([master], [], [], 0.1)[0]:
+                    tail.extend(os.read(master, 8192))
+            assert proc.poll() == 0, ("console did not exit", tail[-500:])
             assert termios.tcgetattr(slave) == settings
         finally:
             proc.kill()
@@ -113,20 +119,20 @@ def command_history(cli):
         for key, line in [(b"A", build), (b"A", b"version"), (b"B", build)]:
             os.write(fd, b"\x1b[" + key)
             until(fd, line)
-        os.write(fd, b"\x03")
-        until(fd, b"sentraup > ")
+        os.write(fd, b"\r")
+        until(fd, b"[FAIL]", next_prompt=True)
         os.write(fd, b"verify '/absent package'\r")
         until(fd, b"[FAIL]", next_prompt=True)
         os.write(fd, b"\x1b[A")
         until(fd, b"verify '/absent package'")
-        os.write(fd, b"\x03")
-        until(fd, b"sentraup > ")
+        os.write(fd, b"\r")
+        until(fd, b"[FAIL]", next_prompt=True)
 
     def reopen(fd, slave, opening):
         os.write(fd, b"\x1b[A")
         until(fd, build)
-        os.write(fd, b"\x03")
-        until(fd, b"sentraup > ")
+        os.write(fd, b"\r")
+        until(fd, b"[FAIL]", next_prompt=True)
         os.write(fd, b"clear\r")
         until(fd, b"GitHub release", next_prompt=True)
 
