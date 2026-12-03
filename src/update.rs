@@ -21,14 +21,6 @@ const MAX_BINARY: u64 = 128 << 20;
 pub const CURRENT: &str = env!("SENTRAUP_VERSION");
 pub const BINARY_UPDATES_SUPPORTED: bool = cfg!(target_os = "linux");
 
-fn require_binary_updates() -> Result<()> {
-    ensure!(
-        BINARY_UPDATES_SUPPORTED,
-        "On macOS, download the matching macOS controller from GitHub Releases, verify SHA256SUMS, and run sudo ./sentra-up-macos-<arch> setup --upgrade."
-    );
-    Ok(())
-}
-
 #[derive(Clone, Copy, Serialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Action {
@@ -103,7 +95,7 @@ fn fetch(url: &str, limit: u64, seconds: &str, writer: &mut impl Write) -> Resul
     Ok(())
 }
 
-fn candidate(meta: Metadata, current: &Version, arch: &str) -> Result<Option<Release>> {
+fn candidate(meta: Metadata, current: &Version, os: &str, arch: &str) -> Result<Option<Release>> {
     if meta.draft || meta.prerelease {
         return Ok(None);
     }
@@ -119,12 +111,12 @@ fn candidate(meta: Metadata, current: &Version, arch: &str) -> Result<Option<Rel
     if v <= *current {
         return Ok(None);
     }
-    let name = format!("sentra-up-linux-{arch}");
+    let name = format!("sentra-up-{os}-{arch}");
     let asset = meta
         .assets
         .into_iter()
         .find(|a| a.name == name)
-        .with_context(|| format!("Release v{v} has no binary for Linux {arch}"))?;
+        .with_context(|| format!("Release v{v} is missing {name}"))?;
     ensure!(
         (1..=MAX_BINARY).contains(&asset.size),
         "Invalid controller release size"
@@ -145,12 +137,12 @@ fn candidate(meta: Metadata, current: &Version, arch: &str) -> Result<Option<Rel
 }
 
 pub fn check() -> Result<Option<Release>> {
-    require_binary_updates()?;
     let mut body = Vec::new();
     fetch(API, 2 << 20, "4", &mut body)?;
     candidate(
         serde_json::from_slice(&body)?,
         &Version::parse(CURRENT)?,
+        env::consts::OS,
         env::consts::ARCH,
     )
 }
@@ -162,8 +154,19 @@ pub fn display(release: Option<&Release>) -> String {
     }
 }
 
+fn manual_upgrade(release: &Release) -> String {
+    let asset = &release.asset.name;
+    let version = &release.version;
+    format!(
+        "Download: {DOWNLOAD}/v{version}/{asset}\nVerify against: {DOWNLOAD}/v{version}/SHA256SUMS\nFor a system installation, run: chmod +x ./{asset} && sudo ./{asset} setup --upgrade"
+    )
+}
+
 pub fn report(release: Option<&Release>) {
     match release {
+        Some(r) if !BINARY_UPDATES_SUPPORTED => {
+            println!("{}\n{}", display(Some(r)), manual_upgrade(r));
+        }
         Some(r) => println!(
             "{}\nRun update apply to install v{}.",
             display(Some(r)),
@@ -191,7 +194,7 @@ fn verify(path: &Path, asset: &Asset) -> Result<()> {
 }
 
 pub fn install(release: &Release) -> Result<PathBuf> {
-    require_binary_updates()?;
+    ensure!(BINARY_UPDATES_SUPPORTED, "{}", manual_upgrade(release));
     let exe = env::current_exe()?;
     let installed = exe == Path::new(INSTALLED);
     if installed || unsafe { libc::geteuid() } == 0 {
@@ -278,15 +281,30 @@ pub fn run(action: Action, expected: Option<&str>) -> Result<Option<PathBuf>> {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn explicit_updates_direct_macos_users_to_native_asset() {
-        for action in [Action::Check, Action::Apply] {
-            let err = run(action, None).unwrap_err();
-            assert!(err.to_string().contains("setup --upgrade"));
+    fn macos_update_checks_select_the_matching_release_asset() -> Result<()> {
+        let current = Version::parse("1.0.0")?;
+        for arch in ["aarch64", "x86_64"] {
+            let name = format!("sentra-up-macos-{arch}");
+            let metadata = |tag: &str| Metadata {
+                tag_name: tag.into(),
+                draft: false,
+                prerelease: false,
+                assets: vec![Asset {
+                    name: name.clone(),
+                    size: 100,
+                    digest: Some(format!("sha256:{}", "0".repeat(64))),
+                }],
+            };
+            assert!(candidate(metadata("v1.0.0"), &current, "macos", arch)?.is_none());
+            let release = candidate(metadata("v1.0.1"), &current, "macos", arch)?.unwrap();
+            assert_eq!(release.asset.name, name);
+            assert!(manual_upgrade(&release).contains(&format!("sudo ./{name} setup --upgrade")));
         }
+        Ok(())
     }
 }

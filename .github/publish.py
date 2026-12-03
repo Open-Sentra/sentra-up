@@ -94,7 +94,7 @@ sha256sum --ignore-missing --check SHA256SUMS &&
   sudo "./$asset" setup
 ```
 
-On macOS, download `sentra-up-macos-aarch64` for Apple Silicon or `sentra-up-macos-x86_64` for Intel. Verify the asset against `SHA256SUMS`, make it executable and run its `setup` command with sudo. For an existing installation, use `setup --upgrade`. On Linux, use `sentra-up update check` or `sentra-up update apply`. The interactive console also offers newer releases at startup.
+On macOS, download `sentra-up-macos-aarch64` for Apple Silicon or `sentra-up-macos-x86_64` for Intel. Verify the asset against `SHA256SUMS`, make it executable and run its `setup` command with sudo. For an existing installation, use `setup --upgrade`. On Linux and macOS, use `sentra-up update check` to check your version. On Linux, use `sentra-up update apply` to install an update, or accept the offer at console startup.
 
 ## VS Code
 

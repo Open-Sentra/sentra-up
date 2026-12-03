@@ -70,6 +70,8 @@ gh release download --repo Open-Sentra/sentra-up --pattern "$asset" --pattern SH
 
 If a package manager owns a system installation directory, the verified executable can also run directly from a user-owned directory. Keep existing directory permissions.
 
+On macOS, enter `update` in the console or run `sentra-up update check` to compare the running version with the latest stable release. If a newer version is available, the command shows the download for your Mac and the manual upgrade instructions above.
+
 On Linux, opening an interactive console checks for a newer stable release. The version line shows both versions, for example `v0.6.0 · Update available: v0.6.1`. Enter `y` to install and reopen the console, or press Enter to keep the current version. `clear` keeps the version notice and does not repeat the question. Redirected console sessions skip this startup check. Without a network connection the console remains usable. Set `SENTRAUP_NO_UPDATE_CHECK=1` to skip automatic checks.
 
 | Task | Linux terminal | Interactive console |

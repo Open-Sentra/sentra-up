@@ -1,4 +1,4 @@
-"""Exercise controller updates offline with a real ELF and an isolated executable."""
+"""Exercise release checks and platform-specific upgrades offline on an isolated executable."""
 import hashlib
 import json
 import os
@@ -51,7 +51,10 @@ def console(cli, env, answer):
 def exercise(binary, tmp):
     cli = tmp / "sentra-up"
     shutil.copy2(binary, cli)
-    asset = "sentra-up-linux-" + platform.machine()
+    macos = sys.platform == "darwin"
+    machine = platform.machine()
+    arch = "aarch64" if machine == "arm64" else machine
+    asset = f"sentra-up-{'macos' if macos else 'linux'}-{arch}"
     (tmp / "new.c").write_text(
         '#include <stdio.h>\n#include <string.h>\n'
         'int main(int n, char **v){puts(n==2 && !strcmp(v[1],"--version") ? '
@@ -89,9 +92,30 @@ sys.stdout.buffer.write(file.read_bytes())
     put()
     run("console", input="clear\nquit\n", check=True)
     assert not (tmp / "requests").exists()
-    console(cli, env, b"\r")
-    assert len((tmp / "requests").read_text().splitlines()) == 1
+    if not macos:
+        console(cli, env, b"\r")
+        assert len((tmp / "requests").read_text().splitlines()) == 1
+    current = run("--version", check=True).stdout.split()[1]
+    put(tag_name="v" + current)
+    expected = f"Sentra Up v{current} is up to date."
+    for args in [("update",), ("update", "check"), ("update", "apply")]:
+        assert run(*args, check=True).stdout.strip() == expected
+    prompt = run("console", input="update\nquit\n", check=True)
+    assert expected in prompt.stdout and not prompt.stderr, prompt
+    put()
     assert "Update available: v99.1.2" in run("update", "check", check=True).stdout
+    if macos:
+        prompt = run("console", input="update\nquit\n", check=True)
+        upgrade = f"sudo ./{asset} setup --upgrade"
+        assert upgrade in prompt.stdout and not prompt.stderr, prompt
+        apply = run("update", "apply")
+        assert apply.returncode != 0 and upgrade in apply.stderr, apply
+        put(assets=[{**row, "name": "sentra-up-linux-" + arch}])
+        missing = run("update")
+        assert missing.returncode != 0 and asset in missing.stderr, missing
+        assert cli.read_bytes() == binary.read_bytes()
+        assert all(url.endswith("/releases/latest") for url in (tmp / "requests").read_text().splitlines())
+        return
     for fields in [dict(tag_name="v0.0.1"), dict(prerelease=True), dict(draft=True)]:
         put(**fields)
         assert "up to date" in run("update", check=True).stdout
