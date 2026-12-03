@@ -61,7 +61,9 @@ pub(crate) fn stage<T>(label: &str, work: impl FnOnce() -> Result<T>) -> Result<
     result
 }
 fn source_terminal() -> Option<Terminal> {
-    let term = CURRENT.get().unwrap_or_else(Terminal::detect);
+    let term = CURRENT
+        .get()
+        .unwrap_or_else(|| Terminal::for_output(io::stderr()));
     (term.controls && io::stderr().is_terminal()).then_some(term)
 }
 

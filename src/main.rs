@@ -544,7 +544,8 @@ fn execute(cli: &Cli) -> Result<()> {
                 if env::var_os("XDG_STATE_HOME").is_some() {
                     runner.arg("--setenv=XDG_STATE_HOME");
                 }
-                return console::terminal::build_tool(
+                // Pass the terminal through to the controller running inside the service.
+                return checked(
                     runner
                         .arg(env::current_exe()?)
                         .arg("--source-root")
@@ -552,7 +553,6 @@ fn execute(cli: &Cli) -> Result<()> {
                         .arg("--output-root")
                         .arg(out)
                         .args(["build", component, "--version", version]),
-                    false,
                 );
             }
             for e in engines {
