@@ -86,6 +86,36 @@ fn host_profile_renders_operator_and_network_into_separate_files() -> Result<()>
     let m = toml(&files["/etc/sentra/manager-local-cli.toml"])?;
     assert_eq!(m["auth"]["local_cli_principals"][0]["uid"], 1234);
     assert_eq!(m["auth"]["local_cli_principals"][0]["tenant_id"], "plant-a");
+    assert_eq!(
+        m["integrations"]["tap"]["base_url"],
+        "http://127.0.0.1:9090"
+    );
+    assert_eq!(
+        m["integrations"]["physics"]["base_url"],
+        "http://127.0.0.1:8082"
+    );
+    assert_eq!(
+        m["integrations"]["physics"]["health_url"],
+        "http://127.0.0.1:8083"
+    );
+    let desired = &files[render::LOCAL_MANAGER];
+    let mut previous = m.clone();
+    let integrations = previous["integrations"].as_object_mut().unwrap();
+    integrations.remove("tap");
+    integrations.remove("physics");
+    assert!(render::previous_manager_profile(
+        toml::to_string_pretty(&previous)?.as_bytes(),
+        desired
+    )?);
+    assert!(render::previous_manager_profile(
+        desired.as_bytes(),
+        desired
+    )?);
+    previous["integrations"]["tap"]["base_url"] = "http://127.0.0.1:9999".into();
+    assert!(!render::previous_manager_profile(
+        toml::to_string_pretty(&previous)?.as_bytes(),
+        desired
+    )?);
     assert!(!files.contains_key("/etc/sentra/sentra-manager.toml"));
     let tap = toml(&files["/etc/sentra-tap/sentra-tap.toml"])?;
     assert_eq!(tap["capture"]["interface"], "enp7s0");

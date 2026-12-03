@@ -112,6 +112,39 @@ pub(super) fn source_file(
     .with_context(|| format!("Need {rel} from {} commit {sha}", e.project))
 }
 type Files = BTreeMap<String, String>;
+pub(super) const LOCAL_MANAGER: &str = "/etc/sentra/manager-local-cli.toml";
+
+fn add_manager_sources(config: &mut T) -> Result<()> {
+    let integrations = config
+        .as_object_mut()
+        .context("Manager config must be a table")?
+        .entry("integrations")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .context("Manager integrations must be a table")?;
+    for (engine, field, value) in [
+        ("tap", "base_url", "http://127.0.0.1:9090"),
+        ("physics", "base_url", "http://127.0.0.1:8082"),
+        ("physics", "health_url", "http://127.0.0.1:8083"),
+    ] {
+        integrations
+            .entry(engine)
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .with_context(|| format!("Invalid {engine} integration"))?
+            .entry(field)
+            .or_insert_with(|| value.into());
+    }
+    Ok(())
+}
+
+/// Recognize only the previous local profile with omitted engine addresses.
+pub(super) fn previous_manager_profile(existing: &[u8], desired: &str) -> Result<bool> {
+    let mut prior: T = toml::from_str(std::str::from_utf8(existing)?)?;
+    add_manager_sources(&mut prior)?;
+    Ok(prior == toml::from_str::<T>(desired)?)
+}
+
 pub(super) fn settings(
     p: &Preview,
     pkgs: &BTreeMap<String, PathBuf>,
@@ -138,7 +171,8 @@ pub(super) fn settings(
     m["integrations"]["kafka"]["bootstrap_servers"] =
         vec![format!("127.0.0.1:{}", p.ports["broker"])].into();
     m["integrations"]["cartograph"]["uds_path"] = "/run/sentra/cartograph/cartograph.sock".into();
-    out.insert("/etc/sentra/manager-local-cli.toml".into(), toml(&m)?);
+    add_manager_sources(&mut m)?;
+    out.insert(LOCAL_MANAGER.into(), toml(&m)?);
     if let Some(origin) = &s.origin {
         let mut m = doc("control-plane", "config/sentra-manager.toml")?;
         m["integrations"]["intel"]["required"] = false.into();

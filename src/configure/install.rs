@@ -586,10 +586,19 @@ pub(super) fn apply(cli: &Cli, p: &Preview, options: &Options) -> Result<()> {
     if read_settings()?.is_none() {
         check_new_stack()?;
     }
+    let mut previous_manager = None;
     for (path, data) in &configs {
         if Path::new(path).try_exists()? {
+            let existing = fs::read(path)?;
+            if path == render::LOCAL_MANAGER
+                && existing != data.as_bytes()
+                && render::previous_manager_profile(&existing, data)?
+            {
+                previous_manager = Some(existing);
+                continue;
+            }
             ensure!(
-                fs::read(path)? == data.as_bytes(),
+                existing == data.as_bytes(),
                 "Existing configuration differs: {path}"
             );
         }
@@ -635,7 +644,10 @@ pub(super) fn apply(cli: &Cli, p: &Preview, options: &Options) -> Result<()> {
             };
             (0o640, id(group, "-g")?)
         };
-        put(&name, data.as_bytes(), mode, gid)?;
+        let previous = (name == render::LOCAL_MANAGER)
+            .then_some(previous_manager.as_deref())
+            .flatten();
+        put_reviewed(&name, data.as_bytes(), mode, gid, previous)?;
     }
     put(
         "/etc/sentra/cartograph/trusted-context-keys/sentra-up.json",
